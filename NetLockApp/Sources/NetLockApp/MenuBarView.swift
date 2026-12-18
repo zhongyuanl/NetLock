@@ -16,81 +16,8 @@ extension EnvironmentValues {
     }
 }
 
-private final class FeatheredBlurNSView: NSVisualEffectView {
-    private var lastMaskSize: NSSize = .zero
-
-    override func layout() {
-        super.layout()
-        let size = bounds.size
-        guard size.width > 8, size.height > 8 else { return }
-        if abs(size.width - lastMaskSize.width) > 0.5 || abs(size.height - lastMaskSize.height) > 0.5 {
-            lastMaskSize = size
-            maskImage = Self.makeFeatheredMaskImage(size: size)
-        }
-    }
-
-    private static func makeFeatheredMaskImage(size: NSSize) -> NSImage? {
-        let w = max(1, Int(ceil(size.width)))
-        let h = max(1, Int(ceil(size.height)))
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-
-        for y in 0..<h {
-            let dy = (Float(y) - Float(h) * 0.47) / max(1.0, Float(h) * 0.50)
-            for x in 0..<w {
-                let dx = (Float(x) - Float(w) * 0.50) / max(1.0, Float(w) * 0.50)
-                let r = sqrt(dx * dx + dy * dy)
-                let falloff: Float = r >= 1.0 ? 0.0 : pow(0.5 * (1.0 + cos(Float.pi * r)), 1.35)
-                let a = UInt8(max(0, min(255, Int((falloff * 235.0).rounded()))))
-                let idx = (y * w + x) * 4
-                pixels[idx] = a
-                pixels[idx + 1] = a
-                pixels[idx + 2] = a
-                pixels[idx + 3] = a
-            }
-        }
-
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let cg = CGImage(
-                  width: w,
-                  height: h,
-                  bitsPerComponent: 8,
-                  bitsPerPixel: 32,
-                  bytesPerRow: w * 4,
-                  space: colorSpace,
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  provider: provider,
-                  decode: nil,
-                  shouldInterpolate: true,
-                  intent: .defaultIntent
-              ) else {
-            return nil
-        }
-        return NSImage(cgImage: cg, size: size)
-    }
-}
-
-private struct FeatheredVisualEffectBlurView: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-
-    func makeNSView(context: Context) -> FeatheredBlurNSView {
-        let view = FeatheredBlurNSView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ nsView: FeatheredBlurNSView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = .active
-    }
-}
-
 private struct VisualEffectBlurView: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
+    var material: NSVisualEffectView.Material = .popover
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -134,48 +61,29 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
             let effectiveTint: Color? = {
                 if let tint { return tint }
                 if isHighlighted {
-                    return colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.32)
+                    return colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.45)
                 }
-                return colorScheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.20)
+                return colorScheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.30)
             }()
             let glass: Glass = {
-                var g = Glass.regular
+                var g = Glass.clear
                 if let effectiveTint { g = g.tint(effectiveTint) }
                 if interactive { g = g.interactive() }
                 return g
             }()
             content
-                .overlay(shape.fill(hoverOverlay).allowsHitTesting(false))
-                .overlay(
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHighlighted ? 0.62 : (colorScheme == .dark ? 0.28 : 0.68)),
-                                Color.white.opacity(0.06),
-                                Color.white.opacity(isHighlighted ? 0.42 : (colorScheme == .dark ? 0.16 : 0.42)),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                    .allowsHitTesting(false)
-                )
-                .glassEffect(glass, in: shape)
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.14),
-                    radius: 12,
-                    x: 0,
-                    y: 6
-                )
+                .background {
+                    Color.clear
+                        .glassEffect(glass, in: shape)
+                }
         } else {
             let fallbackFill = colorScheme == .dark
-                ? LinearGradient(colors: [Color.white.opacity(0.16), Color.white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                ? LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 : LinearGradient(colors: [Color.white.opacity(0.68), Color.white.opacity(0.48)], startPoint: .topLeading, endPoint: .bottomTrailing)
             content
                 .background {
                     ZStack {
-                        VisualEffectBlurView(material: .hudWindow, blendingMode: .behindWindow)
+                        VisualEffectBlurView(material: .popover, blendingMode: .behindWindow)
                         fallbackFill
                         if let tint { tint }
                         hoverOverlay
@@ -186,10 +94,10 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
                     shape.strokeBorder(rimGradient, lineWidth: isHighlighted ? 1.2 : 1)
                 )
                 .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.12),
-                    radius: 12,
+                    color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.08),
+                    radius: 6,
                     x: 0,
-                    y: 6
+                    y: 2
                 )
         }
     }
@@ -260,46 +168,9 @@ public struct MenuBarPopoverView: View {
     @State private var hoverTarget: String? = nil
 
     private var desiredPanelHeight: CGFloat {
-        if vm.menuBarShowingWifiPicker { return 348 }
-        if vm.uiState == .lockdown { return 230 }
-        return 172
-    }
-
-    private var featheredMistBackdrop: some View {
-        let baseColor = colorScheme == .dark
-            ? Color(red: 0.05, green: 0.07, blue: 0.12)
-            : Color(red: 0.94, green: 0.96, blue: 1.0)
-        let peakOpacity: Double = colorScheme == .dark ? 0.56 : 0.50
-        return ZStack {
-            if !isCaptureMode {
-                VisualEffectBlurView(material: .hudWindow, blendingMode: .behindWindow)
-                    .mask(
-                        EllipticalGradient(
-                            stops: [
-                                .init(color: .white, location: 0.0),
-                                .init(color: .white.opacity(0.75), location: 0.45),
-                                .init(color: .white.opacity(0.25), location: 0.78),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            center: .init(x: 0.5, y: 0.46),
-                            startRadiusFraction: 0.0,
-                            endRadiusFraction: 0.50
-                        )
-                    )
-            }
-            EllipticalGradient(
-                stops: [
-                    .init(color: baseColor.opacity(peakOpacity), location: 0.0),
-                    .init(color: baseColor.opacity(peakOpacity * 0.60), location: 0.46),
-                    .init(color: baseColor.opacity(peakOpacity * 0.22), location: 0.76),
-                    .init(color: .clear, location: 1.0),
-                ],
-                center: .init(x: 0.5, y: 0.46),
-                startRadiusFraction: 0.0,
-                endRadiusFraction: 0.50
-            )
-        }
-        .allowsHitTesting(false)
+        if vm.menuBarShowingWifiPicker { return 336 }
+        if vm.uiState == .lockdown { return 226 }
+        return 162
     }
 
     public init(
@@ -358,12 +229,11 @@ public struct MenuBarPopoverView: View {
                 optionASymmetricContent
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 4)
-        .padding(.bottom, 22)
-        .frame(width: 334)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .frame(width: 314)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(featheredMistBackdrop)
         .animation(.easeOut(duration: 0.12), value: hoverTarget)
         .onAppear {
             onLayoutChanged?(desiredPanelHeight)
@@ -380,9 +250,9 @@ public struct MenuBarPopoverView: View {
         }
     }
 
-    // 方案 3 · 286px 齐边三层独立玻璃（全带清晰标签，边缘严丝合缝对齐）
+    // 方案 3 · 286px 齐边三层独立清透液态玻璃（零黑影遮罩，纯胶囊悬浮）
     private var optionASymmetricContent: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let cardShape = Capsule()
         return VStack(spacing: 7) {
             // Layer 1: Hero card (left clicks to open main window; right is always-green custom switch)
             HStack(spacing: 6) {
@@ -414,13 +284,13 @@ public struct MenuBarPopoverView: View {
                     .padding(.trailing, 6)
                     .padding(.vertical, 4)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(
+                        Capsule().fill(
                             hoverTarget == "home"
-                                ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.05))
+                                ? (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                                 : Color.clear
                         )
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(GlassPressButtonStyle(onHoverScale: 1.01, hovered: hoverTarget == "home"))
                 .onHover { hoverTarget = $0 ? "home" : (hoverTarget == "home" ? nil : hoverTarget) }
@@ -430,7 +300,7 @@ public struct MenuBarPopoverView: View {
                     vm.toggleMasterSwitch()
                 }
             }
-            .padding(.leading, 7)
+            .padding(.leading, 9)
             .padding(.trailing, 11)
             .frame(height: 48)
             .frame(maxWidth: .infinity)
@@ -440,7 +310,7 @@ public struct MenuBarPopoverView: View {
             Button {
                 vm.refreshAll()
                 vm.menuBarShowingWifiPicker = true
-                onLayoutChanged?(348)
+                onLayoutChanged?(336)
             } label: {
                 HStack(spacing: 9) {
                     Image(systemName: vm.isActiveWired ? "cable.connector" : "wifi")
@@ -466,7 +336,7 @@ public struct MenuBarPopoverView: View {
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(hoverTarget == "wifi" ? primaryInk : secondaryInk)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .frame(height: 46)
                 .frame(maxWidth: .infinity)
                 .liquidGlass(in: cardShape, interactive: true, highlighted: hoverTarget == "wifi")
@@ -476,7 +346,7 @@ public struct MenuBarPopoverView: View {
             .help("选择允许连接的 Wi-Fi")
 
             // Layer 3: Symmetrical 1:1 utility row aligned flush with top two cards
-            scheme3BottomUtilityRow(cornerRadius: 18)
+            scheme3BottomUtilityRow()
         }
     }
 
@@ -490,7 +360,7 @@ public struct MenuBarPopoverView: View {
             HStack(spacing: 8) {
                 Button {
                     vm.menuBarShowingWifiPicker = false
-                    onLayoutChanged?(vm.uiState == .lockdown ? 230 : 172)
+                    onLayoutChanged?(vm.uiState == .lockdown ? 226 : 162)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.left")
@@ -606,7 +476,10 @@ public struct MenuBarPopoverView: View {
         }
         .frame(height: 318)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .liquidGlass(
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
+            tint: colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.42)
+        )
     }
 
     private func wifiAllowedRow(_ item: WifiNetworkItem, canRemove: Bool) -> some View {
@@ -774,7 +647,7 @@ public struct MenuBarPopoverView: View {
         let subtitleRed = colorScheme == .dark
             ? Color(red: 1.0, green: 0.74, blue: 0.72)
             : Color(red: 0.72, green: 0.10, blue: 0.10)
-        let actionShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let actionShape = Capsule()
 
         return VStack(spacing: 7) {
             VStack(alignment: .leading, spacing: 5) {
@@ -824,8 +697,8 @@ public struct MenuBarPopoverView: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlass(
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
-                tint: Color(red: 0.90, green: 0.20, blue: 0.18).opacity(colorScheme == .dark ? 0.44 : 0.20)
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous),
+                tint: Color(red: 0.90, green: 0.20, blue: 0.18).opacity(colorScheme == .dark ? 0.30 : 0.18)
             )
 
             if let allowed = vm.preferredReconnectSsid {
@@ -861,7 +734,7 @@ public struct MenuBarPopoverView: View {
                             .strokeBorder(Color.white.opacity(hoverTarget == "reconnect" ? 0.72 : 0.42), lineWidth: 1)
                     )
                     .compositingGroup()
-                    .shadow(color: brandBlue.opacity(hoverTarget == "reconnect" ? 0.44 : 0.30), radius: 8, x: 0, y: 3)
+                    .shadow(color: brandBlue.opacity(hoverTarget == "reconnect" ? 0.28 : 0.18), radius: 6, x: 0, y: 2)
                 }
                 .buttonStyle(GlassPressButtonStyle(onHoverScale: 1.015, hovered: hoverTarget == "reconnect"))
                 .onHover { hoverTarget = $0 ? "reconnect" : (hoverTarget == "reconnect" ? nil : hoverTarget) }
@@ -881,12 +754,12 @@ public struct MenuBarPopoverView: View {
             .disabled(vm.isQuittingVpn)
             .onHover { hoverTarget = $0 ? "quitvpn" : (hoverTarget == "quitvpn" ? nil : hoverTarget) }
 
-            scheme3BottomUtilityRow(cornerRadius: 16)
+            scheme3BottomUtilityRow()
         }
     }
 
-    private func scheme3BottomUtilityRow(cornerRadius: CGFloat) -> some View {
-        let btnShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    private func scheme3BottomUtilityRow() -> some View {
+        let btnShape = Capsule()
         return HStack(spacing: 7) {
             Button {
                 vm.restoreDefaults()
@@ -1028,7 +901,7 @@ public final class StatusBarPopoverController: NSObject {
             p = existing
         } else {
             p = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 334, height: 172),
+                contentRect: NSRect(x: 0, y: 0, width: 314, height: 162),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -1041,7 +914,7 @@ public final class StatusBarPopoverController: NSObject {
             p.isFloatingPanel = true
             p.hidesOnDeactivate = false
 
-            let container = NSView(frame: NSRect(x: 0, y: 0, width: 334, height: 172))
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 314, height: 162))
             container.wantsLayer = true
             container.layer?.backgroundColor = NSColor.clear.cgColor
             hostingView.frame = container.bounds
@@ -1063,8 +936,8 @@ public final class StatusBarPopoverController: NSObject {
         if let forcedHeight {
             lastForcedHeight = forcedHeight
         }
-        let stateH: CGFloat = vm.menuBarShowingWifiPicker ? 348 : (vm.uiState == .lockdown ? 230 : 172)
-        let w: CGFloat = 334
+        let stateH: CGFloat = vm.menuBarShowingWifiPicker ? 336 : (vm.uiState == .lockdown ? 226 : 162)
+        let w: CGFloat = 314
         let h = forcedHeight ?? stateH
 
         if let btn = statusItem.button, let btnWin = btn.window {
@@ -1112,10 +985,10 @@ public final class StatusBarPopoverController: NSObject {
                     if btnRect.contains(mouseLoc) { return }
                 }
                 let cardSafeRect = NSRect(
-                    x: panel.frame.minX + 18,
-                    y: panel.frame.minY + 14,
-                    width: panel.frame.width - 36,
-                    height: panel.frame.height - 16
+                    x: panel.frame.minX + 10,
+                    y: panel.frame.minY + 8,
+                    width: panel.frame.width - 20,
+                    height: panel.frame.height - 10
                 )
                 if !cardSafeRect.contains(mouseLoc) {
                     self.closePanel()
