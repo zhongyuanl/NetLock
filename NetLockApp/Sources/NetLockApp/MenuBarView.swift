@@ -61,9 +61,9 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
             let effectiveTint: Color? = {
                 if let tint { return tint }
                 if isHighlighted {
-                    return colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.45)
+                    return Color.white.opacity(0.14)
                 }
-                return colorScheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.30)
+                return colorScheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.04)
             }()
             let glass: Glass = {
                 var g = Glass.clear
@@ -79,7 +79,7 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
         } else {
             let fallbackFill = colorScheme == .dark
                 ? LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                : LinearGradient(colors: [Color.white.opacity(0.68), Color.white.opacity(0.48)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                : LinearGradient(colors: [Color.white.opacity(0.28), Color.white.opacity(0.14)], startPoint: .topLeading, endPoint: .bottomTrailing)
             content
                 .background {
                     ZStack {
@@ -190,11 +190,11 @@ public struct MenuBarPopoverView: View {
     }
 
     private var primaryInk: Color {
-        colorScheme == .dark ? Color.white : Color(red: 0.11, green: 0.11, blue: 0.12)
+        colorScheme == .dark ? Color.white : Color(red: 0.08, green: 0.08, blue: 0.10)
     }
 
     private var secondaryInk: Color {
-        colorScheme == .dark ? Color.white.opacity(0.76) : Color(red: 0.36, green: 0.36, blue: 0.40)
+        colorScheme == .dark ? Color.white.opacity(0.76) : Color(red: 0.12, green: 0.12, blue: 0.15).opacity(0.74)
     }
 
     private var brandBlue: Color { Color(red: 0.0, green: 0.48, blue: 1.0) }
@@ -478,7 +478,7 @@ public struct MenuBarPopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .liquidGlass(
             in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-            tint: colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.42)
+            tint: colorScheme == .dark ? Color.black.opacity(0.18) : Color.white.opacity(0.14)
         )
     }
 
@@ -698,7 +698,7 @@ public struct MenuBarPopoverView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlass(
                 in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-                tint: Color(red: 0.90, green: 0.20, blue: 0.18).opacity(colorScheme == .dark ? 0.30 : 0.18)
+                tint: Color(red: 0.90, green: 0.20, blue: 0.18).opacity(colorScheme == .dark ? 0.30 : 0.22)
             )
 
             if let allowed = vm.preferredReconnectSsid {
