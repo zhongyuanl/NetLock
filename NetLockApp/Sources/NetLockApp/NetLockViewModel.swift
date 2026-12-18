@@ -101,11 +101,13 @@ public final class NetLockViewModel {
 
     public var needsFingerprintBinding: Bool {
         guard !isDemoMode, !config.allowedSsids.isEmpty else { return false }
-        return config.allowedSsids.contains { config.trustedFingerprints[$0] == nil }
+        let wiredSet = Set(config.knownWiredNetworks)
+        return config.allowedSsids.contains { !wiredSet.contains($0) && config.trustedFingerprints[$0] == nil }
     }
 
     public var firstUnboundAllowedSsid: String? {
-        config.allowedSsids.first { config.trustedFingerprints[$0] == nil }
+        let wiredSet = Set(config.knownWiredNetworks)
+        return config.allowedSsids.first { !wiredSet.contains($0) && config.trustedFingerprints[$0] == nil }
     }
 
     public var canBindCurrentRouter: Bool {
@@ -135,7 +137,8 @@ public final class NetLockViewModel {
     public var allowedSsidsMissingPassword: [String] {
         _ = batchPasswordVersion
         if isDemoMode { return [] }
-        return config.allowedSsids.filter { !WifiCredentialStore.hasPassword(forSsid: $0) }
+        let wiredSet = Set(config.knownWiredNetworks)
+        return config.allowedSsids.filter { !wiredSet.contains($0) && !WifiCredentialStore.hasPassword(forSsid: $0) }
     }
 
     public func hasSavedWifiPassword(for ssid: String) -> Bool {
@@ -145,8 +148,9 @@ public final class NetLockViewModel {
     }
 
     public func openBatchWifiPasswordSheet() {
+        let wiredSet = Set(config.knownWiredNetworks)
         var draft: [String: String] = [:]
-        for ssid in config.allowedSsids {
+        for ssid in config.allowedSsids where !wiredSet.contains(ssid) {
             draft[ssid] = ""
         }
         batchPasswordInputs = draft
@@ -154,8 +158,9 @@ public final class NetLockViewModel {
     }
 
     public func saveBatchWifiPasswords() {
+        let wiredSet = Set(config.knownWiredNetworks)
         var savedCount = 0
-        for ssid in config.allowedSsids {
+        for ssid in config.allowedSsids where !wiredSet.contains(ssid) {
             let pwd = (batchPasswordInputs[ssid] ?? "").trimmingCharacters(in: .newlines)
             if !pwd.isEmpty {
                 WifiCredentialStore.savePassword(pwd, forSsid: ssid)
@@ -175,16 +180,34 @@ public final class NetLockViewModel {
     }
 
     public var preferredReconnectSsid: String? {
-        if let stLast = status.lastTrustedSsid, config.allowedSsids.contains(stLast) {
-            return stLast
+        GuardStateMachine.resolvePreferredReconnectSsid(cfg: config, status: status)
+    }
+
+    private var activeWiredAdapter: WiredAdapterInfo? {
+        let adapters = !currentWifi.wiredAdapters.isEmpty ? currentWifi.wiredAdapters : (status.wiredAdapters ?? [])
+        let active = adapters.filter { $0.linkUp && ($0.hasDefaultRoute || !($0.routerIp ?? "").isEmpty) }
+        if let prim = active.first(where: { $0.interfaceName == (currentWifi.primaryInterface ?? status.primaryInterface) || $0.hasDefaultRoute }) {
+            return prim
         }
-        if let cfgLast = config.lastTrustedSsid, config.allowedSsids.contains(cfgLast) {
-            return cfgLast
+        return active.first
+    }
+
+    public var isActiveWired: Bool {
+        if status.activeIsWired == true { return true }
+        if let w = activeWiredAdapter, (currentWifi.primaryInterface ?? status.primaryInterface) == w.interfaceName || !currentWifi.linkUp {
+            return true
         }
-        return config.allowedSsids.first
+        return false
     }
 
     public var currentNetworkDisplayName: String {
+        if let w = activeWiredAdapter,
+           (status.activeIsWired == true || (currentWifi.primaryInterface ?? status.primaryInterface) == w.interfaceName || !currentWifi.linkUp) {
+            return w.name
+        }
+        if let activeName = status.activeNetworkName, !activeName.isEmpty {
+            return activeName
+        }
         if let ssid = currentWifi.ssid, !ssid.isEmpty, !currentWifi.ssidRedacted {
             return ssid
         }
@@ -198,6 +221,13 @@ public final class NetLockViewModel {
     }
 
     public var menuBarWifiTitle: String {
+        if let w = activeWiredAdapter,
+           (status.activeIsWired == true || (currentWifi.primaryInterface ?? status.primaryInterface) == w.interfaceName || !currentWifi.linkUp) {
+            return w.name
+        }
+        if let activeName = status.activeNetworkName, !activeName.isEmpty {
+            return activeName
+        }
         if let ssid = currentWifi.ssid, !ssid.isEmpty, !currentWifi.ssidRedacted {
             return ssid
         }
@@ -208,7 +238,7 @@ public final class NetLockViewModel {
             return statusSsid
         }
         if let ip = currentWifi.routerIp ?? status.routerIp, !ip.isEmpty {
-            return "未知 Wi-Fi (\(ip))"
+            return "未知网络 (\(ip))"
         }
         return "未连接"
     }
@@ -244,16 +274,20 @@ public final class NetLockViewModel {
         case .off:
             return "打开右侧开关后，一旦使用 VPN 就会自动保护"
         case .standby:
-            return "正在使用「\(currentNetworkDisplayName)」；一旦检测到开启 VPN，将自动锁定只走允许的 Wi-Fi"
+            return "正在使用「\(currentNetworkDisplayName)」；一旦检测到开启 VPN，将自动保护"
         case .trusted:
             return "当前正在用「\(currentNetworkDisplayName)」配合 VPN 安全上网"
         case .lockdown:
-            if config.trustedFingerprints.isEmpty && status.wifiOk == false {
+            if let reason = status.wifiReason, !reason.isEmpty,
+               (reason.contains("当前仍连着禁止 Wi-Fi") || reason.contains("有线/USB")) {
+                return reason
+            }
+            if needsFingerprintBinding && status.wifiOk == false && !isActiveWired {
                 let target = preferredReconnectSsid ?? "允许网络"
                 return "尚未记录「\(target)」的路由器指纹，请授权定位权限或点击右方「绑定当前网络」"
             }
             if let wired = status.untrustedWiredIfaces, !wired.isEmpty {
-                return "检测到接入了未允许的有线或共享网络，已立即拦住不让漏流"
+                return "检测到接入了未允许的有线或共享网络，请在下方列表设为允许或断开连接"
             }
             if status.wifiOk == true && status.vpnActive == true {
                 if let reason = status.wifiReason, !reason.isEmpty {
@@ -667,28 +701,56 @@ public final class NetLockViewModel {
     }
 
     private func backfillFingerprintsFromKnownSsid() {
-        guard !isDemoMode,
-              let ssid = currentWifi.ssid, !ssid.isEmpty, !currentWifi.ssidRedacted,
-              let ip = currentWifi.routerIp ?? status.routerIp, !ip.isEmpty,
-              let mac = (currentWifi.routerMac ?? status.routerMac)?.lowercased(), !mac.isEmpty else {
-            return
-        }
+        guard !isDemoMode else { return }
         var changed = false
-        let fp = GatewayFingerprint(routerIp: ip, routerMac: mac)
-        if config.allowedSsids.contains(ssid) {
-            if config.trustedFingerprints[ssid] != fp {
-                config.trustedFingerprints[ssid] = fp
-                changed = true
+
+        if let ssid = currentWifi.ssid, !ssid.isEmpty, !currentWifi.ssidRedacted,
+           let ip = currentWifi.routerIp ?? status.routerIp, !ip.isEmpty,
+           let mac = (currentWifi.routerMac ?? status.routerMac)?.lowercased(), !mac.isEmpty {
+            let fp = GatewayFingerprint(routerIp: ip, routerMac: mac)
+            if config.allowedSsids.contains(ssid) {
+                if config.trustedFingerprints[ssid] != fp {
+                    config.trustedFingerprints[ssid] = fp
+                    changed = true
+                }
+                if !config.knownWiredNetworks.contains(ssid) && config.lastTrustedSsid != ssid {
+                    config.lastTrustedSsid = ssid
+                    changed = true
+                }
             }
-            if config.lastTrustedSsid != ssid {
-                config.lastTrustedSsid = ssid
+            if config.blockedSsids.contains(ssid), config.blockedFingerprints[ssid] != fp {
+                config.blockedFingerprints[ssid] = fp
                 changed = true
             }
         }
-        if config.blockedSsids.contains(ssid), config.blockedFingerprints[ssid] != fp {
-            config.blockedFingerprints[ssid] = fp
-            changed = true
+
+        let wiredList = !currentWifi.wiredAdapters.isEmpty ? currentWifi.wiredAdapters : (status.wiredAdapters ?? [])
+        for adapter in wiredList where adapter.linkUp {
+            if let ip = adapter.routerIp, !ip.isEmpty,
+               let mac = adapter.routerMac?.lowercased(), !mac.isEmpty {
+                let fp = GatewayFingerprint(routerIp: ip, routerMac: mac)
+                if config.allowedSsids.contains(adapter.name) {
+                    if !config.knownWiredNetworks.contains(adapter.name) {
+                        config.knownWiredNetworks.append(adapter.name)
+                        changed = true
+                    }
+                    if config.trustedFingerprints[adapter.name] != fp {
+                        config.trustedFingerprints[adapter.name] = fp
+                        changed = true
+                    }
+                } else if config.blockedSsids.contains(adapter.name) {
+                    if !config.knownWiredNetworks.contains(adapter.name) {
+                        config.knownWiredNetworks.append(adapter.name)
+                        changed = true
+                    }
+                    if config.blockedFingerprints[adapter.name] != fp {
+                        config.blockedFingerprints[adapter.name] = fp
+                        changed = true
+                    }
+                }
+            }
         }
+
         if changed {
             persistConfig(preserveActiveGuard: true)
         }
@@ -718,9 +780,22 @@ public final class NetLockViewModel {
 
     public func rebuildNetworkList() {
         let preferred = cachedPreferredNetworks
+        let liveWired = !currentWifi.wiredAdapters.isEmpty ? currentWifi.wiredAdapters : (status.wiredAdapters ?? [])
+        var wiredByName: [String: WiredAdapterInfo] = [:]
+        for w in liveWired where wiredByName[w.name] == nil {
+            wiredByName[w.name] = w
+        }
+        var wiredNamesSet = Set(config.knownWiredNetworks)
+        for w in liveWired {
+            wiredNamesSet.insert(w.name)
+        }
+
         var ordered: [String] = []
         var seen: Set<String> = []
 
+        for w in liveWired where w.linkUp && seen.insert(w.name).inserted {
+            ordered.append(w.name)
+        }
         if let cur = currentWifi.ssid, !cur.isEmpty, !currentWifi.ssidRedacted, seen.insert(cur).inserted {
             ordered.append(cur)
         }
@@ -728,6 +803,12 @@ public final class NetLockViewModel {
             ordered.append(s)
         }
         for s in config.blockedSsids where seen.insert(s).inserted {
+            ordered.append(s)
+        }
+        for w in liveWired where seen.insert(w.name).inserted {
+            ordered.append(w.name)
+        }
+        for s in config.knownWiredNetworks where seen.insert(s).inserted {
             ordered.append(s)
         }
         for s in preferred where seen.insert(s).inserted {
@@ -738,12 +819,14 @@ public final class NetLockViewModel {
         let effIp = currentWifi.routerIp ?? status.routerIp
         let effMac = (currentWifi.routerMac ?? status.routerMac)?.lowercased()
         if currentMatchName == nil, let rIp = effIp, let rMac = effMac, !rIp.isEmpty, !rMac.isEmpty {
-            for (ssid, fp) in config.trustedFingerprints.sorted(by: { $0.key < $1.key }) where fp.routerIp == rIp && fp.routerMac.lowercased() == rMac {
+            for (ssid, fp) in config.trustedFingerprints.sorted(by: { $0.key < $1.key })
+            where !wiredNamesSet.contains(ssid) && fp.routerIp == rIp && fp.routerMac.lowercased() == rMac {
                 currentMatchName = ssid
                 break
             }
             if currentMatchName == nil {
-                for (ssid, fp) in config.blockedFingerprints.sorted(by: { $0.key < $1.key }) where fp.routerIp == rIp && fp.routerMac.lowercased() == rMac {
+                for (ssid, fp) in config.blockedFingerprints.sorted(by: { $0.key < $1.key })
+                where !wiredNamesSet.contains(ssid) && fp.routerIp == rIp && fp.routerMac.lowercased() == rMac {
                     currentMatchName = ssid
                     break
                 }
@@ -759,8 +842,38 @@ public final class NetLockViewModel {
                 rule = .none
             }
             let hasFp = config.trustedFingerprints[ssid] != nil || config.blockedFingerprints[ssid] != nil
-            let isCur = (ssid == currentMatchName) || (ssid == currentWifi.ssid && !currentWifi.ssidRedacted)
-            return WifiNetworkItem(ssid: ssid, rule: rule, isCurrent: isCur, hasFingerprint: hasFp)
+            let isWired = wiredNamesSet.contains(ssid)
+            if isWired {
+                let adapter = wiredByName[ssid]
+                let connected = adapter?.linkUp == true
+                let isCur = connected && (
+                    adapter?.hasDefaultRoute == true
+                    || !(adapter?.routerIp ?? "").isEmpty
+                    || (status.activeIsWired == true && status.activeNetworkName == ssid)
+                )
+                let sub = connected
+                    ? "USB / 有线 · \(adapter?.interfaceName ?? "已连接")"
+                    : (adapter != nil ? "USB / 有线 · \(adapter!.interfaceName) · 未插入" : "USB / 有线 · 未插入")
+                return WifiNetworkItem(
+                    ssid: ssid,
+                    rule: rule,
+                    isCurrent: isCur,
+                    hasFingerprint: hasFp,
+                    isWired: true,
+                    isConnected: connected,
+                    hardwareSubtitle: sub
+                )
+            } else {
+                let isCur = (ssid == currentMatchName) || (ssid == currentWifi.ssid && !currentWifi.ssidRedacted)
+                return WifiNetworkItem(
+                    ssid: ssid,
+                    rule: rule,
+                    isCurrent: isCur,
+                    hasFingerprint: hasFp,
+                    isWired: false,
+                    isConnected: isCur
+                )
+            }
         }
     }
 
@@ -768,12 +881,25 @@ public final class NetLockViewModel {
         config.allowedSsids.removeAll { $0 == ssid }
         config.blockedSsids.removeAll { $0 == ssid }
 
-        let activeRouterIp = currentWifi.routerIp ?? status.routerIp
-        let activeRouterMac = (currentWifi.routerMac ?? status.routerMac)?.lowercased()
-        let liveSsidMatches = (currentWifi.ssid == ssid && !currentWifi.ssidRedacted)
-        let redactedMatchesCurrent = currentWifi.ssidRedacted
+        let wiredList = !currentWifi.wiredAdapters.isEmpty ? currentWifi.wiredAdapters : (status.wiredAdapters ?? [])
+        let wiredAdapter = wiredList.first(where: { $0.name == ssid })
+        let isWiredDevice = wiredAdapter != nil
+            || config.knownWiredNetworks.contains(ssid)
+            || wifiNetworks.first(where: { $0.ssid == ssid })?.isWired == true
+
+        let activeRouterIp = isWiredDevice ? wiredAdapter?.routerIp : (currentWifi.routerIp ?? status.routerIp)
+        let activeRouterMac = (isWiredDevice ? wiredAdapter?.routerMac : (currentWifi.routerMac ?? status.routerMac))?.lowercased()
+        let liveSsidMatches = isWiredDevice
+            ? (wiredAdapter?.linkUp == true)
+            : (currentWifi.ssid == ssid && !currentWifi.ssidRedacted)
+        let redactedMatchesCurrent = !isWiredDevice
+            && currentWifi.ssidRedacted
             && wifiNetworks.first(where: { $0.ssid == ssid })?.isCurrent == true
         let isCurrentNetwork = liveSsidMatches || redactedMatchesCurrent
+
+        if isWiredDevice && (rule == .allow || rule == .block) && !config.knownWiredNetworks.contains(ssid) {
+            config.knownWiredNetworks.append(ssid)
+        }
 
         switch rule {
         case .allow:
@@ -783,19 +909,18 @@ public final class NetLockViewModel {
                 let fp = GatewayFingerprint(routerIp: ip, routerMac: mac)
                 config.trustedFingerprints[ssid] = fp
                 config.blockedFingerprints.removeValue(forKey: ssid)
-                config.lastTrustedSsid = ssid
+                if !isWiredDevice {
+                    config.lastTrustedSsid = ssid
+                }
                 assignedFp = fp
-                showToast("已将当前网络「\(ssid)」设为允许并放行")
+                showToast(isWiredDevice ? "已将有线/USB 网络「\(ssid)」设为允许并绑定指纹" : "已将当前网络「\(ssid)」设为允许并放行")
             } else if let oldFp = config.blockedFingerprints.removeValue(forKey: ssid) {
                 config.trustedFingerprints[ssid] = oldFp
                 assignedFp = oldFp
-                showToast("已将「\(ssid)」设为允许，可点击「切换」连接")
-            } else if currentWifi.ssidRedacted && activeRouterIp != nil && activeRouterMac != nil {
-                showToast("已将「\(ssid)」设为允许，可点击「切换」连接")
+                showToast(isWiredDevice ? "已将有线/USB 网络「\(ssid)」设为允许" : "已将「\(ssid)」设为允许，可点击「切换」连接")
             } else {
-                showToast("已将「\(ssid)」设为允许，可点击「切换」连接")
+                showToast(isWiredDevice ? "已将有线/USB 网络「\(ssid)」设为允许，插线即自动识别" : "已将「\(ssid)」设为允许，可点击「切换」连接")
             }
-            // Purge conflicting sibling-band blocked fingerprints sharing the same router MAC
             if let fp = assignedFp {
                 let macLower = fp.routerMac.lowercased()
                 for (bKey, bFp) in config.blockedFingerprints where bFp.routerIp == fp.routerIp && bFp.routerMac.lowercased() == macLower {
@@ -822,7 +947,15 @@ public final class NetLockViewModel {
         } else {
             wifiNetworks = wifiNetworks.map { item in
                 guard item.ssid == ssid else { return item }
-                return WifiNetworkItem(ssid: item.ssid, rule: rule, isCurrent: item.isCurrent, hasFingerprint: item.hasFingerprint)
+                return WifiNetworkItem(
+                    ssid: item.ssid,
+                    rule: rule,
+                    isCurrent: item.isCurrent,
+                    hasFingerprint: item.hasFingerprint,
+                    isWired: item.isWired,
+                    isConnected: item.isConnected,
+                    hardwareSubtitle: item.hardwareSubtitle
+                )
             }
         }
     }

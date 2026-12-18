@@ -223,4 +223,83 @@ public sealed class GuardStateMachineTests
         var status = new RuntimeStatus { LastTrustedSsid = "Personal-Hotspot" };
         Assert.Equal("Personal-Hotspot", GuardStateMachine.ResolvePreferredReconnectSsid(cfg, status));
     }
+
+    [Fact]
+    public void UsbWiredAdapter_F50Pro_SupportsAllowSpoofCheckAndPlanBVeto()
+    {
+        var f50 = new WiredAdapterInfo
+        {
+            Name = "F50 Pro",
+            InterfaceName = "Ethernet 2",
+            HardwareName = "Remote NDIS Compatible Device",
+            LinkUp = true,
+            HasDefaultRoute = true,
+            IpAddress = "192.168.0.100",
+            RouterIp = "192.168.0.1",
+            RouterMac = "02:00:00:00:00:f5"
+        };
+
+        var cfg = GuardConfig.MakeDefault("WLAN", "WLAN");
+        cfg.AllowedSsids.Add("HomeWiFi");
+        cfg.BlockedSsids.Add("Corp-WiFi");
+        cfg.TrustedFingerprints["HomeWiFi"] = new GatewayFingerprint("192.168.1.1", "02:00:00:00:00:01");
+
+        // Apply Allow rule on F50 Pro => records KnownWiredNetworks + TrustedFingerprints without hijacking LastTrustedSsid
+        GuardStateMachine.ApplyWifiRule(
+            cfg,
+            ssid: "F50 Pro",
+            rule: WifiRule.Allow,
+            currentSsid: "F50 Pro",
+            routerIp: "192.168.0.1",
+            routerMac: "02:00:00:00:00:f5",
+            isWired: true);
+
+        Assert.Contains("F50 Pro", cfg.KnownWiredNetworks);
+        Assert.Contains("F50 Pro", cfg.AllowedSsids);
+        Assert.True(cfg.TrustedFingerprints.ContainsKey("F50 Pro"));
+        Assert.Equal("HomeWiFi", GuardStateMachine.ResolvePreferredReconnectSsid(cfg, null));
+
+        // 1. F50 Pro active with Wi-Fi disconnected => Trusted
+        var okEval = GuardStateMachine.IsWifiTrusted(
+            new WifiState
+            {
+                Interface = "WLAN",
+                LinkUp = false,
+                PrimaryInterface = "Ethernet 2",
+                WiredAdapters = new List<WiredAdapterInfo> { f50 }
+            },
+            cfg);
+        Assert.True(okEval.Trusted);
+        Assert.True(okEval.IsWired);
+        Assert.Equal("F50 Pro", okEval.MatchedName);
+
+        // 2. Plan B: F50 Pro active while still connected to BLOCKED Wi-Fi => Lockdown veto
+        var vetoEval = GuardStateMachine.IsWifiTrusted(
+            new WifiState
+            {
+                Interface = "WLAN",
+                LinkUp = true,
+                Ssid = "Corp-WiFi",
+                IpAddress = "172.18.0.10",
+                RouterIp = "172.18.0.1",
+                RouterMac = "02:00:00:00:00:02",
+                PrimaryInterface = "Ethernet 2",
+                WiredAdapters = new List<WiredAdapterInfo> { f50 }
+            },
+            cfg);
+        Assert.False(vetoEval.Trusted);
+        Assert.Contains("断开", vetoEval.Reason);
+
+        // 3. Different gateway MAC on same adapter name => Lockdown
+        var spoofedEval = GuardStateMachine.IsWifiTrusted(
+            new WifiState
+            {
+                Interface = "WLAN",
+                LinkUp = false,
+                PrimaryInterface = "Ethernet 2",
+                WiredAdapters = new List<WiredAdapterInfo> { f50 with { RouterMac = "02:00:00:00:00:99" } }
+            },
+            cfg);
+        Assert.False(spoofedEval.Trusted);
+    }
 }

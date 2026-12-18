@@ -54,7 +54,7 @@ Traditional VPN kill switches only watch whether a virtual tunnel (`utun` / `Win
 | :--- | :--- | :--- |
 | **Kernel-Level Firewall** | Isolated `pf` sub-anchor (`com.apple/000.NetGate`), never modifies `/etc/pf.conf` | Native Windows Filtering Platform (**WFP**) sublayer |
 | **Physical Fingerprint Binding** | Gateway IP + Gateway MAC (`arp`), defeats SSID spoofing & macOS redacted SSIDs | Gateway IP + Gateway MAC (`GetIpNetTable2` / `WlanApi`), defeats evil-twin SSIDs |
-| **Wired Bypass Detection** | Detects unallowed USB / Thunderbolt Ethernet taking over default route | Detects unallowed Ethernet adapters taking over default route |
+| **USB Tether & Wired Guard** | Detects & manages USB CPEs (e.g. 5G dongles) / Ethernet by gateway IP + MAC; blocks unallowed cables & enforces strict blocked-Wi-Fi veto | Detects & manages USB RNDIS / Ethernet adapters by gateway IP + MAC; blocks unallowed cables & enforces strict blocked-Wi-Fi veto |
 | **Universal VPN / Proxy Detection** | Routed `utun*`, `scutil --nc`, `scutil --proxy` dynamic ports, `utun_control` owner PID tracing | Wintun / WireGuard / TAP / PPP adapters, WinINET system proxy, active proxy ports |
 | **Sleep / Wake Pre-Lock** | Pre-locks on wake / route change before validating physical gateway | Pre-locks on power resume / network change before validating physical gateway |
 | **Unprotected VPN Watchdog** | Instant kernel lockdown + floating alert if VPN launches while NetLock is closed or disabled | Background Windows Service (`NetLockService`) instant lockdown + urgent alert |

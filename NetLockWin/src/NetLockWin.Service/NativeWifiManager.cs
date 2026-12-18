@@ -33,15 +33,6 @@ public sealed class NativeWifiManager
             return (wifi.Name, wifi.Name);
         }
 
-        // Fallback to any active non-noise physical interface (useful inside VMs without Wi-Fi hardware)
-        var fallback = nics.FirstOrDefault(n =>
-            n.OperationalStatus == OperationalStatus.Up
-            && IpAndProcessRules.ClassifyNetworkAdapter(n.Name, n.Description, n.NetworkInterfaceType) == AdapterKind.WiredPhysical);
-        if (fallback is not null)
-        {
-            return (fallback.Name, fallback.Name);
-        }
-
         return ("WLAN", "WLAN");
     }
 
@@ -266,7 +257,7 @@ public sealed class NativeWifiManager
     public WifiState GetWifiState(string configuredWifiIface, string serviceName)
     {
         var nics = NetworkInterface.GetAllNetworkInterfaces();
-        var activeDefaultIndices = GetDefaultRouteInterfaceIndices();
+        var defaultRouteMetrics = GetDefaultRouteInterfaceMetrics();
 
         var wifiNic = nics.FirstOrDefault(n =>
                 n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
@@ -274,29 +265,70 @@ public sealed class NativeWifiManager
                 && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType))
             ?? nics.FirstOrDefault(n =>
                 n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
-                && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType))
-            ?? nics.FirstOrDefault(n =>
-                string.Equals(n.Name, configuredWifiIface, StringComparison.OrdinalIgnoreCase)
                 && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType));
 
-        // Detect any active wired/USB physical bypass interfaces (F-03)
+        // Enumerate all active wired/USB physical adapters (e.g. ZTE F50 Pro over USB, RNDIS, Ethernet)
         var untrustedWired = new List<string>();
+        var wiredAdapters = new List<WiredAdapterInfo>();
         string? primaryIface = null;
+        uint bestMetric = uint.MaxValue;
+
+        if (wifiNic is not null && wifiNic.OperationalStatus == OperationalStatus.Up)
+        {
+            int? wIdx = TryGetIpv4InterfaceIndex(wifiNic.GetIPProperties());
+            if (wIdx.HasValue && defaultRouteMetrics.TryGetValue(wIdx.Value, out uint wMetric))
+            {
+                bestMetric = wMetric;
+                primaryIface = wifiNic.Name;
+            }
+        }
 
         foreach (var nic in nics)
         {
-            if (nic.OperationalStatus != OperationalStatus.Up) continue;
-            var kind = IpAndProcessRules.ClassifyNetworkAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType, configuredWifiIface);
+            var kind = IpAndProcessRules.ClassifyNetworkAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType, wifiNic?.Name);
             if (kind != AdapterKind.WiredPhysical) continue;
 
+            bool isUp = nic.OperationalStatus == OperationalStatus.Up;
             var ipProps = nic.GetIPProperties();
             int? ifIndex = TryGetIpv4InterfaceIndex(ipProps);
-            bool hasDefaultRoute = ifIndex.HasValue && activeDefaultIndices.Contains(ifIndex.Value);
-            bool hasGateway = ipProps.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(g.Address));
-            if (hasDefaultRoute || hasGateway)
+            bool hasDefaultRoute = ifIndex.HasValue && defaultRouteMetrics.ContainsKey(ifIndex.Value);
+
+            var v4 = ipProps.UnicastAddresses
+                .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address));
+            var gw = ipProps.GatewayAddresses
+                .FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(g.Address));
+
+            string? wIp = v4?.Address.ToString();
+            string? wGwIp = gw?.Address.ToString();
+            string? wGwMac = (isUp && gw is not null) ? ResolveGatewayMacViaArp(gw.Address, v4?.Address) : null;
+
+            if (isUp && (hasDefaultRoute || gw is not null))
             {
                 untrustedWired.Add(nic.Name);
-                primaryIface ??= nic.Name;
+                if (ifIndex.HasValue && defaultRouteMetrics.TryGetValue(ifIndex.Value, out uint m) && m < bestMetric)
+                {
+                    bestMetric = m;
+                    primaryIface = nic.Name;
+                }
+                else
+                {
+                    primaryIface ??= nic.Name;
+                }
+            }
+
+            if (isUp || hasDefaultRoute || !string.IsNullOrWhiteSpace(wIp))
+            {
+                wiredAdapters.Add(new WiredAdapterInfo
+                {
+                    Name = nic.Name,
+                    InterfaceName = nic.Name,
+                    HardwareName = nic.Description ?? string.Empty,
+                    LinkUp = isUp && (!string.IsNullOrWhiteSpace(wIp) || !string.IsNullOrWhiteSpace(wGwIp)),
+                    HasDefaultRoute = hasDefaultRoute,
+                    IpAddress = wIp,
+                    RouterIp = wGwIp,
+                    RouterMac = wGwMac
+                });
             }
         }
 
@@ -351,7 +383,8 @@ public sealed class NativeWifiManager
             Bssid = bssid,
             SsidRedacted = false,
             PrimaryInterface = primaryIface,
-            UntrustedWiredIfaces = untrustedWired.OrderBy(x => x, StringComparer.Ordinal).ToList()
+            UntrustedWiredIfaces = untrustedWired.OrderBy(x => x, StringComparer.Ordinal).ToList(),
+            WiredAdapters = wiredAdapters
         };
     }
 
@@ -465,11 +498,14 @@ public sealed class NativeWifiManager
     }
 
     public static HashSet<int> GetDefaultRouteInterfaceIndices()
+        => new(GetDefaultRouteInterfaceMetrics().Keys);
+
+    public static Dictionary<int, uint> GetDefaultRouteInterfaceMetrics()
     {
-        var indices = new HashSet<int>();
+        var metrics = new Dictionary<int, uint>();
         if (GetIpForwardTable2(2 /* AF_INET */, out var tablePtr) != 0 || tablePtr == IntPtr.Zero)
         {
-            return indices;
+            return metrics;
         }
 
         try
@@ -486,7 +522,11 @@ public sealed class NativeWifiManager
                 // Default route 0.0.0.0/0 or split-tunnel 0.0.0.0/1, 128.0.0.0/1
                 if (prefixLen == 0 || prefixLen == 1)
                 {
-                    indices.Add((int)row.InterfaceIndex);
+                    int idx = (int)row.InterfaceIndex;
+                    if (!metrics.TryGetValue(idx, out uint existing) || row.Metric < existing)
+                    {
+                        metrics[idx] = row.Metric;
+                    }
                 }
             }
         }
@@ -495,7 +535,7 @@ public sealed class NativeWifiManager
             FreeMibTable(tablePtr);
         }
 
-        return indices;
+        return metrics;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

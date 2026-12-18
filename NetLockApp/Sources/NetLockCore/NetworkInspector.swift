@@ -88,15 +88,17 @@ public enum NetworkInspector {
         return ordered
     }
 
-    public static func detectPrimaryAndWiredEgress(wifiIface: String = "en0") -> (primary: String?, wired: [String]) {
+    public static func detectPrimaryAndWiredEgress(wifiIface: String = "en0") -> (primary: String?, wired: [String], defaultRouteIfaces: Set<String>) {
         var primary: String?
         var wired: Set<String> = []
+        var defaultRouteIfaces: Set<String> = []
 
         let scRes = CommandRunner.run("/usr/sbin/scutil", stdinText: "show State:/Network/Global/IPv4\n", timeout: 2.0)
         if scRes.exitCode == 0,
            let p = firstMatch(in: scRes.stdout, pattern: #"PrimaryInterface\s*:\s*(\S+)"#) {
             primary = p
-            if p != wifiIface && !matches(p, pattern: #"^(?:utun|ppp|ipsec|lo)\d*$"#) {
+            defaultRouteIfaces.insert(p)
+            if p != wifiIface && !matches(p, pattern: #"^(?:utun|ppp|ipsec|lo|bridge)\d*$"#) {
                 wired.insert(p)
             }
         }
@@ -109,14 +111,160 @@ public enum NetworkInspector {
                     let flags = parts[2]
                     let netif = parts[3]
                     if flags.contains("G"),
-                       netif != wifiIface,
                        !matches(netif, pattern: #"^(?:utun|ppp|ipsec|lo|bridge)\d*$"#) {
-                        wired.insert(netif)
+                        defaultRouteIfaces.insert(netif)
+                        if netif != wifiIface {
+                            wired.insert(netif)
+                        }
                     }
                 }
             }
         }
-        return (primary, wired.sorted())
+        return (primary, wired.sorted(), defaultRouteIfaces)
+    }
+
+    private static let ignoredPhysicalPrefixes = [
+        "utun", "ppp", "ipsec", "lo", "bridge", "awdl", "llw", "nan", "vmenet", "anpi", "gif", "stf", "ap", "xhc"
+    ]
+
+    private static func isIgnoredPhysicalIface(_ dev: String) -> Bool {
+        let lower = dev.lowercased()
+        return ignoredPhysicalPrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    public static func detectWiredAdapters(
+        wifiIface: String = "en0",
+        primaryInterface: String? = nil,
+        defaultRouteIfaces: Set<String> = []
+    ) -> [WiredAdapterInfo] {
+        // 1. Parse named services in order (e.g. "(2) F50 Pro\n(Hardware Port: F50 Pro, Device: en7)")
+        var serviceByDev: [String: (service: String, port: String)] = [:]
+        var orderedDevs: [String] = []
+
+        let svcRes = CommandRunner.run("/usr/sbin/networksetup", arguments: ["-listnetworkserviceorder"], timeout: 2.0)
+        if svcRes.exitCode == 0 {
+            let lines = svcRes.stdout.components(separatedBy: .newlines)
+            var currentService: String?
+            var currentDisabled = false
+            for rawLine in lines {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty {
+                    currentService = nil
+                    currentDisabled = false
+                    continue
+                }
+                if let svcName = firstMatch(in: line, pattern: #"^\(\*\)\s*(.+)$"#) {
+                    currentService = svcName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    currentDisabled = true
+                } else if let svcName = firstMatch(in: line, pattern: #"^\(\d+\)\s*(.+)$"#) {
+                    currentService = svcName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    currentDisabled = false
+                } else if let svc = currentService,
+                          !currentDisabled,
+                          let port = firstMatch(in: line, pattern: #"Hardware Port:\s*([^,]+),\s*Device:\s*([^)]+)"#),
+                          let dev = firstMatch(in: line, pattern: #"Device:\s*([^)]+)\)"#) {
+                    let devClean = dev.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let portClean = port.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if devClean != wifiIface && !isIgnoredPhysicalIface(devClean)
+                        && !portClean.localizedCaseInsensitiveContains("Thunderbolt Bridge")
+                        && !portClean.localizedCaseInsensitiveContains("Bluetooth") {
+                        serviceByDev[devClean] = (svc, portClean)
+                        if !orderedDevs.contains(devClean) {
+                            orderedDevs.append(devClean)
+                        }
+                    }
+                    currentService = nil
+                }
+            }
+        }
+
+        // 2. Supplement with hardware ports map (in case a newly plugged USB dongle hasn't been given a service name or appears in default routes)
+        var hwPortByDev: [String: String] = [:]
+        let hwRes = CommandRunner.run("/usr/sbin/networksetup", arguments: ["-listallhardwareports"], timeout: 2.0)
+        if hwRes.exitCode == 0 {
+            for block in hwRes.stdout.components(separatedBy: "\n\n") {
+                if let port = firstMatch(in: block, pattern: #"Hardware Port:\s*(.+)"#),
+                   let dev = firstMatch(in: block, pattern: #"Device:\s*(\S+)"#) {
+                    let devClean = dev.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let portClean = port.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if devClean != wifiIface && !isIgnoredPhysicalIface(devClean) {
+                        hwPortByDev[devClean] = portClean
+                    }
+                }
+            }
+        }
+
+        for dev in defaultRouteIfaces where dev != wifiIface && !isIgnoredPhysicalIface(dev) {
+            if !orderedDevs.contains(dev) {
+                orderedDevs.append(dev)
+            }
+        }
+
+        // Also check any hardware port that actually has an active IPv4 address right now
+        for dev in hwPortByDev.keys.sorted() where !orderedDevs.contains(dev) {
+            let ipCheck = CommandRunner.run("/usr/sbin/ipconfig", arguments: ["getifaddr", dev], timeout: 1.0)
+            if ipCheck.exitCode == 0 && !ipCheck.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                orderedDevs.append(dev)
+            }
+        }
+
+        var result: [WiredAdapterInfo] = []
+        for dev in orderedDevs {
+            let svcInfo = serviceByDev[dev]
+            let hwName = svcInfo?.port ?? hwPortByDev[dev] ?? "USB/Ethernet"
+            let displayName = svcInfo?.service ?? (hwName == "Ethernet Adapter" ? "USB/有线 (\(dev))" : hwName)
+
+            var ipAddr: String?
+            var routerIp: String?
+            var linkUp = false
+
+            let summaryRes = CommandRunner.run("/usr/sbin/ipconfig", arguments: ["getsummary", dev], timeout: 1.5)
+            if summaryRes.exitCode == 0 && !summaryRes.stdout.isEmpty {
+                if let r = firstMatch(in: summaryRes.stdout, pattern: #"(?m)^\s*Router\s*:\s*(\S+)"#) {
+                    routerIp = r
+                }
+                if summaryRes.stdout.contains("Active : TRUE") {
+                    linkUp = true
+                }
+            }
+
+            let ipRes = CommandRunner.run("/usr/sbin/ipconfig", arguments: ["getifaddr", dev], timeout: 1.0)
+            if ipRes.exitCode == 0 {
+                let trimmedIp = ipRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedIp.isEmpty {
+                    ipAddr = trimmedIp
+                    linkUp = true
+                }
+            }
+
+            var routerMac: String?
+            if linkUp, let gwIp = routerIp, !gwIp.isEmpty {
+                let escapedIp = NSRegularExpression.escapedPattern(for: gwIp)
+                let escapedIf = NSRegularExpression.escapedPattern(for: dev)
+                let arpRegex = "\\(" + escapedIp + "\\)\\s+at\\s+([0-9a-fA-F:]{11,17})\\s+on\\s+" + escapedIf
+                var arpRes = CommandRunner.run("/usr/sbin/arp", arguments: ["-an"], timeout: 1.5)
+                var mac = arpRes.exitCode == 0 ? firstMatch(in: arpRes.stdout, pattern: arpRegex) : nil
+                if mac == nil {
+                    _ = CommandRunner.run("/sbin/ping", arguments: ["-c", "1", "-W", "300", "-b", dev, gwIp], timeout: 1.5)
+                    arpRes = CommandRunner.run("/usr/sbin/arp", arguments: ["-an"], timeout: 1.5)
+                    mac = arpRes.exitCode == 0 ? firstMatch(in: arpRes.stdout, pattern: arpRegex) : nil
+                }
+                routerMac = mac?.lowercased()
+            }
+
+            let hasDef = (primaryInterface == dev) || defaultRouteIfaces.contains(dev)
+            result.append(WiredAdapterInfo(
+                name: displayName,
+                interfaceName: dev,
+                hardwareName: hwName,
+                linkUp: linkUp,
+                hasDefaultRoute: hasDef,
+                ipAddress: ipAddr,
+                routerIp: routerIp,
+                routerMac: routerMac
+            ))
+        }
+        return result
     }
 
     public static func getWifiState(interface: String = "en0", serviceName: String = "Wi-Fi") -> WifiState {
@@ -166,6 +314,11 @@ public enum NetworkInspector {
         let egress = detectPrimaryAndWiredEgress(wifiIface: interface)
         state.primaryInterface = egress.primary
         state.untrustedWiredIfaces = egress.wired
+        state.wiredAdapters = detectWiredAdapters(
+            wifiIface: interface,
+            primaryInterface: egress.primary,
+            defaultRouteIfaces: egress.defaultRouteIfaces
+        )
         return state
     }
 

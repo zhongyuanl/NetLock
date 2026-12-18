@@ -136,7 +136,7 @@ public partial class TrayFlyoutWindow : Window
         Card2NormalWifi.Background = cardBg;
         Card2NormalWifi.BorderBrush = rimBrush;
         WifiCardTitleText.Foreground = inkBrush;
-        WifiCardTitleText.Text = $"Wi-Fi · {_vm.TrayWifiTitle}";
+        WifiCardTitleText.Text = $"{(_vm.IsActiveWired ? "USB/有线" : "Wi-Fi")} · {_vm.TrayWifiTitle}";
         WifiCardSubText.Foreground = secBrush;
         WifiChevron.Stroke = secBrush;
 
@@ -289,7 +289,7 @@ public partial class TrayFlyoutWindow : Window
         {
             PickerListHost.Children.Add(new TextBlock
             {
-                Text = "未发现系统已保存的 Wi-Fi",
+                Text = "未发现可用网络",
                 FontSize = 12,
                 Foreground = secBrush,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
@@ -348,9 +348,16 @@ public partial class TrayFlyoutWindow : Window
             : (item.IsCurrent ? Brushes.White : inkBrush);
         var vb = new Viewbox { Width = 12, Height = 12 };
         var cvs = new Canvas { Width = 24, Height = 24 };
-        cvs.Children.Add(new Path { Data = Geometry.Parse("M 2,8.8 C 7.5,3.5 16.5,3.5 22,8.8"), Stroke = stroke, StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-        cvs.Children.Add(new Path { Data = Geometry.Parse("M 5.5,12.5 C 9.1,9 14.9,9 18.5,12.5"), Stroke = stroke, StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-        cvs.Children.Add(new Ellipse { Width = 3, Height = 3, Fill = stroke, Margin = new Thickness(10.5, 16.5, 0, 0) });
+        if (item.IsWired)
+        {
+            cvs.Children.Add(new Path { Data = Geometry.Parse("M 9,2 L 9,7 M 15,2 L 15,7 M 6,7 L 18,7 L 18,13 C 18,16 15.5,18 12,18 C 8.5,18 6,16 6,13 Z M 12,18 L 12,22"), Stroke = stroke, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round });
+        }
+        else
+        {
+            cvs.Children.Add(new Path { Data = Geometry.Parse("M 2,8.8 C 7.5,3.5 16.5,3.5 22,8.8"), Stroke = stroke, StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            cvs.Children.Add(new Path { Data = Geometry.Parse("M 5.5,12.5 C 9.1,9 14.9,9 18.5,12.5"), Stroke = stroke, StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            cvs.Children.Add(new Ellipse { Width = 3, Height = 3, Fill = stroke, Margin = new Thickness(10.5, 16.5, 0, 0) });
+        }
         vb.Child = cvs;
         iconCircle.Child = vb;
         leftContent.Children.Add(iconCircle);
@@ -368,7 +375,7 @@ public partial class TrayFlyoutWindow : Window
         {
             txtStack.Children.Add(new TextBlock
             {
-                Text = "当前正在使用 · 已拦截",
+                Text = item.IsWired ? "USB/有线 · 当前正在使用 · 已拦截" : "当前正在使用 · 已拦截",
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(Color.FromRgb(255, 59, 48))
@@ -378,15 +385,25 @@ public partial class TrayFlyoutWindow : Window
         {
             txtStack.Children.Add(new TextBlock
             {
-                Text = "当前正在使用",
+                Text = item.IsWired ? "USB/有线 · 当前正在使用" : "当前正在使用",
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(Color.FromRgb(0, 122, 255))
             });
         }
+        else if (item.IsWired)
+        {
+            txtStack.Children.Add(new TextBlock
+            {
+                Text = item.IsConnected ? "USB/有线 · 已连接" : "USB/有线 · 未插入",
+                FontSize = 10,
+                FontWeight = FontWeights.Medium,
+                Foreground = secBrush
+            });
+        }
         leftContent.Children.Add(txtStack);
 
-        if (isAllowedGroup && !item.IsCurrent)
+        if (isAllowedGroup && !item.IsCurrent && !item.IsWired)
         {
             var leftBtn = new Button
             {
@@ -413,7 +430,7 @@ public partial class TrayFlyoutWindow : Window
 
         if (isAllowedGroup)
         {
-            if (item.IsCurrent)
+            if (item.IsCurrent || item.IsWired)
             {
                 actions.Children.Add(new Border
                 {

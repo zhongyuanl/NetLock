@@ -115,12 +115,7 @@ public static class LocalProbe
                 && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType))
             ?? nics.FirstOrDefault(n =>
                 n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
-                && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType))
-            ?? nics.FirstOrDefault(n =>
-                string.Equals(n.Name, configuredIface, StringComparison.OrdinalIgnoreCase)
-                && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType))
-            ?? nics.FirstOrDefault(n => n.OperationalStatus == OperationalStatus.Up
-                && IpAndProcessRules.ClassifyNetworkAdapter(n.Name, n.Description, n.NetworkInterfaceType) == AdapterKind.WiredPhysical);
+                && !IpAndProcessRules.IsIgnoredNoiseInterface(n.Name, n.Description, n.NetworkInterfaceType));
 
         string? ip = null;
         string? routerIp = null;
@@ -151,6 +146,45 @@ public static class LocalProbe
             }
         }
 
+        var wiredAdapters = new List<WiredAdapterInfo>();
+        foreach (var nic in nics)
+        {
+            var kind = IpAndProcessRules.ClassifyNetworkAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType, wifiNic?.Name);
+            if (kind != AdapterKind.WiredPhysical) continue;
+            bool isUp = nic.OperationalStatus == OperationalStatus.Up;
+            var props = nic.GetIPProperties();
+            var v4 = props.UnicastAddresses.FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a.Address));
+            var gw = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(g.Address));
+            string? wIp = v4?.Address.ToString();
+            string? wGwIp = gw?.Address.ToString();
+            string? wGwMac = null;
+            if (isUp && gw is not null)
+            {
+                byte[] mac = new byte[6];
+                uint len = 6;
+                uint dst = BitConverter.ToUInt32(gw.Address.GetAddressBytes(), 0);
+                uint src = v4 is not null ? BitConverter.ToUInt32(v4.Address.GetAddressBytes(), 0) : 0;
+                if (SendARP(dst, src, mac, ref len) == 0 && len == 6)
+                {
+                    wGwMac = string.Join(":", mac.Select(b => b.ToString("x2")));
+                }
+            }
+            if (isUp || !string.IsNullOrWhiteSpace(wIp))
+            {
+                wiredAdapters.Add(new WiredAdapterInfo
+                {
+                    Name = nic.Name,
+                    InterfaceName = nic.Name,
+                    HardwareName = nic.Description ?? string.Empty,
+                    LinkUp = isUp && (!string.IsNullOrWhiteSpace(wIp) || !string.IsNullOrWhiteSpace(wGwIp)),
+                    HasDefaultRoute = isUp && gw is not null,
+                    IpAddress = wIp,
+                    RouterIp = wGwIp,
+                    RouterMac = wGwMac
+                });
+            }
+        }
+
         return new WifiState
         {
             Interface = wifiNic?.Name ?? configuredIface,
@@ -160,7 +194,8 @@ public static class LocalProbe
             RouterIp = routerIp,
             RouterMac = routerMac,
             Ssid = ssid,
-            Bssid = bssid
+            Bssid = bssid,
+            WiredAdapters = wiredAdapters
         };
     }
 

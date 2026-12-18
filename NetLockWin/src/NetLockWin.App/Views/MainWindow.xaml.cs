@@ -388,7 +388,7 @@ public partial class MainWindow : Window
             emptyBox.Children.Add(vb);
             emptyBox.Children.Add(new TextBlock
             {
-                Text = "没有匹配的已知 Wi-Fi",
+                Text = "没有匹配的已知网络",
                 FontSize = 13,
                 Foreground = secBrush,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center
@@ -412,17 +412,23 @@ public partial class MainWindow : Window
 
             var vb = new Viewbox { Width = 16, Height = 16, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
             var cvs = new Canvas { Width = 24, Height = 24 };
-            cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 1.42,9 A 16,16 0 0 1 22.58,9"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 5,12.55 A 11,11 0 0 1 19,12.55"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 8.53,16.11 A 6,6 0 0 1 15.47,16.11"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            cvs.Children.Add(new Ellipse { Width = 2.4, Height = 2.4, Fill = iconBrush, Margin = new Thickness(10.8, 18.8, 0, 0) });
+            if (item.IsWired)
+            {
+                // Pure vector USB / Ethernet cable plug glyph
+                cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,2 L 9,7 M 15,2 L 15,7 M 6,7 L 18,7 L 18,13 C 18,16 15.5,18 12,18 C 8.5,18 6,16 6,13 Z M 12,18 L 12,22"), Stroke = iconBrush, StrokeThickness = 2.0, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round });
+            }
+            else
+            {
+                cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 1.42,9 A 16,16 0 0 1 22.58,9"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 5,12.55 A 11,11 0 0 1 19,12.55"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                cvs.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 8.53,16.11 A 6,6 0 0 1 15.47,16.11"), Stroke = iconBrush, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                cvs.Children.Add(new Ellipse { Width = 2.4, Height = 2.4, Fill = iconBrush, Margin = new Thickness(10.8, 18.8, 0, 0) });
+            }
             vb.Child = cvs;
             Grid.SetColumn(vb, 0);
             row.Children.Add(vb);
 
-            var nameGrid = new Grid { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-            nameGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            nameGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var nameGrid = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
 
             var ssidText = new TextBlock
             {
@@ -431,11 +437,29 @@ public partial class MainWindow : Window
                 FontWeight = FontWeights.Medium,
                 Foreground = inkBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 380,
+                MaxWidth = 310,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(ssidText, 0);
             nameGrid.Children.Add(ssidText);
+
+            if (item.IsWired)
+            {
+                nameGrid.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(10),
+                    Background = new SolidColorBrush(dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0)),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = item.IsConnected ? "USB/有线" : "USB/有线 · 未插入",
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = secBrush
+                    }
+                });
+            }
 
             if (item.IsCurrent)
             {
@@ -454,7 +478,6 @@ public partial class MainWindow : Window
                         Foreground = new SolidColorBrush(Color.FromRgb(0, 122, 255))
                     }
                 };
-                Grid.SetColumn(curPill, 1);
                 nameGrid.Children.Add(curPill);
             }
 

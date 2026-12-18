@@ -25,6 +25,7 @@ private final class DaemonController: @unchecked Sendable {
     private var sessionArmed = false
     private var wakeGuardEnabled = true
     private var lastTrustedSsid: String? = nil
+    private var lastAppliedTrustedPhys: [String] = []
 
     init(store: ConfigStore, testDuration: TimeInterval?) {
         self.store = store
@@ -269,7 +270,11 @@ private final class DaemonController: @unchecked Sendable {
                             matchedNetworkName: trustOff.matchedName,
                             lastTrustedSsid: lastTrustedSsid,
                             primaryInterface: wifiOff.primaryInterface,
-                            untrustedWiredIfaces: wifiOff.untrustedWiredIfaces,
+                            untrustedWiredIfaces: trustOff.untrustedWiredIfaces.isEmpty ? nil : trustOff.untrustedWiredIfaces,
+                            activeEgressInterface: trustOff.activeInterface,
+                            activeIsWired: trustOff.isWired,
+                            activeNetworkName: trustOff.matchedName ?? (wifiOff.ssidRedacted ? nil : wifiOff.ssid),
+                            wiredAdapters: wifiOff.wiredAdapters,
                             updatedAt: Self.nowString()
                         )
                     )
@@ -331,6 +336,7 @@ private final class DaemonController: @unchecked Sendable {
                                 lastTrustedSsid: lastTrustedSsid,
                                 primaryInterface: wifiCheck.primaryInterface,
                                 untrustedWiredIfaces: wifiCheck.untrustedWiredIfaces,
+                                wiredAdapters: wifiCheck.wiredAdapters,
                                 updatedAt: Self.nowString()
                             )
                         )
@@ -372,14 +378,17 @@ private final class DaemonController: @unchecked Sendable {
                     detectMode: cfg.vpnDetectMode
                 )
 
-                // If LOCKDOWN blocked DHCP renewal after user switched Wi-Fi, allow a brief 2.2s
-                // DHCP + local gateway ARP probe when link changes or router IP/MAC is missing.
-                let needsDhcpProbe = !wifi.linkUp || (wifi.routerIp ?? "").isEmpty || (wifi.routerMac ?? "").isEmpty || preLockFlag
+                // If LOCKDOWN blocked DHCP renewal after user switched Wi-Fi or plugged in a USB/wired adapter,
+                // allow a brief 2.2s DHCP + local gateway ARP probe when link changes or router IP/MAC is missing.
+                let activeWiredMissingGw = wifi.wiredAdapters.contains { $0.linkUp && (($0.routerIp ?? "").isEmpty || ($0.routerMac ?? "").isEmpty) }
+                let wifiMissingGw = !wifi.linkUp || (wifi.routerIp ?? "").isEmpty || (wifi.routerMac ?? "").isEmpty
+                let needsDhcpProbe = (wifiMissingGw && !wifi.wiredAdapters.contains(where: { $0.linkUp && !($0.routerIp ?? "").isEmpty && !($0.routerMac ?? "").isEmpty })) || activeWiredMissingGw || preLockFlag
+                let probeIfaces = Array(Set([wifiIface] + wifi.wiredAdapters.map(\.interfaceName))).sorted()
                 if currentPfMode == .lockdown && needsDhcpProbe && (nowMono - lastProbeUptime) > 2.0 {
                     lastProbeUptime = nowMono
-                    store.appendLog("检测到 Wi-Fi 切换，临时放行 DHCP 握手以便自动识别网络...")
+                    store.appendLog("检测到网络切换，临时放行 DHCP 握手以便自动识别网络...")
                     let active = Array(Set(vpn.routedTuns + cfg.expectedVpnIfaces)).sorted()
-                    _ = PfAnchorManager.applyMode(.reconnectProbe, wifiIface: wifiIface, vpnIfaces: active)
+                    _ = PfAnchorManager.applyMode(.reconnectProbe, wifiIface: wifiIface, vpnIfaces: active, probePhysicalIfaces: probeIfaces)
                     Thread.sleep(forTimeInterval: 2.2)
                     wifi = NetworkInspector.getWifiState(interface: wifiIface, serviceName: serviceName)
                     _ = PfAnchorManager.applyMode(.lockdown, wifiIface: wifiIface, vpnIfaces: active)
@@ -390,7 +399,7 @@ private final class DaemonController: @unchecked Sendable {
                 }
 
                 let trust = GuardStateMachine.isWifiTrusted(wifi: wifi, cfg: cfg)
-                if trust.trusted, let m = trust.matchedName, !m.isEmpty {
+                if trust.trusted, let m = trust.matchedName, !m.isEmpty, !trust.isWired {
                     lastTrustedSsid = m
                 }
 
@@ -411,6 +420,7 @@ private final class DaemonController: @unchecked Sendable {
                 }
 
                 let activeVpns = Array(Set(vpn.routedTuns + cfg.expectedVpnIfaces)).sorted()
+                let trustedPhys = trust.trusted ? [trust.activeInterface ?? wifiIface] : [wifiIface]
 
                 if FileManager.default.fileExists(atPath: store.reconnectFlagURL.path) {
                     let req = (try? String(contentsOf: store.reconnectFlagURL, encoding: .utf8))?
@@ -421,8 +431,12 @@ private final class DaemonController: @unchecked Sendable {
                         currentPfMode = .lockdown
                         return
                     }
-                    let fallbackTarget = (lastTrustedSsid.flatMap { cfg.allowedSsids.contains($0) ? $0 : nil }) ?? cfg.allowedSsids.first
-                    let target = cfg.allowedSsids.contains(req) ? req : (fallbackTarget ?? "")
+                    let fallbackTarget = GuardStateMachine.resolvePreferredReconnectSsid(
+                        cfg: cfg,
+                        status: RuntimeStatus(lastTrustedSsid: lastTrustedSsid)
+                    )
+                    let wiredSet = Set(cfg.knownWiredNetworks)
+                    let target = (cfg.allowedSsids.contains(req) && !wiredSet.contains(req)) ? req : (fallbackTarget ?? "")
                     if !target.isEmpty {
                         attemptReconnect(targetSsid: target, activeVpns: activeVpns)
                         currentPfMode = .lockdown
@@ -430,32 +444,41 @@ private final class DaemonController: @unchecked Sendable {
                     }
                 }
 
-                if eval.desiredMode != currentPfMode {
-                    let (ok, msg) = PfAnchorManager.applyMode(
-                        eval.desiredMode,
-                        wifiIface: wifiIface,
-                        vpnIfaces: activeVpns,
-                        initialLoad: false
-                    )
-                    if !ok {
-                        store.appendLog("严重错误: \(msg)", level: "error")
-                    } else {
-                        currentPfMode = eval.desiredMode
-                        switch eval.desiredMode {
-                        case .standby, .off:
-                            store.appendLog("状态 -> STANDBY (未开 VPN，正常放行)")
-                        case .trusted:
-                            store.appendLog("状态 -> TRUSTED (放行): \(trust.reason) | \(vpn.summary)")
-                        case .lockdown, .reconnectProbe:
-                            let reason = trust.reason
-                            store.appendLog("警报! 状态 -> LOCKDOWN (全接口熔断): \(reason)", level: "alert")
-                            if !trust.trusted && cfg.autoReconnectTrusted {
-                                store.appendLog("已通知客户端准备自动切回允许的 Wi-Fi（未切回前保持全接口熔断）")
+                if eval.desiredMode != currentPfMode || (eval.desiredMode == .trusted && trust.activeInterface != nil) {
+                    let shouldApply = eval.desiredMode != currentPfMode
+                        || (eval.desiredMode == .trusted && lastAppliedTrustedPhys != trustedPhys)
+                    if shouldApply {
+                        let (ok, msg) = PfAnchorManager.applyMode(
+                            eval.desiredMode,
+                            wifiIface: wifiIface,
+                            vpnIfaces: activeVpns,
+                            trustedPhysicalIfaces: trustedPhys,
+                            probePhysicalIfaces: probeIfaces,
+                            initialLoad: false
+                        )
+                        if !ok {
+                            store.appendLog("严重错误: \(msg)", level: "error")
+                        } else {
+                            currentPfMode = eval.desiredMode
+                            lastAppliedTrustedPhys = eval.desiredMode == .trusted ? trustedPhys : []
+                            switch eval.desiredMode {
+                            case .standby, .off:
+                                store.appendLog("状态 -> STANDBY (未开 VPN，正常放行)")
+                            case .trusted:
+                                store.appendLog("状态 -> TRUSTED (放行): \(trust.reason) | \(vpn.summary)")
+                            case .lockdown, .reconnectProbe:
+                                let reason = trust.reason
+                                store.appendLog("警报! 状态 -> LOCKDOWN (全接口熔断): \(reason)", level: "alert")
+                                if !trust.trusted && cfg.autoReconnectTrusted,
+                                   GuardStateMachine.resolvePreferredReconnectSsid(cfg: cfg, status: RuntimeStatus(lastTrustedSsid: lastTrustedSsid)) != nil {
+                                    store.appendLog("已通知客户端准备自动切回允许的 Wi-Fi（未切回前保持全接口熔断）")
+                                }
                             }
                         }
                     }
                 }
 
+                let activeDispName: String? = trust.matchedName ?? (trust.isWired ? nil : (wifi.ssidRedacted ? nil : wifi.ssid))
                 store.writeStatus(
                     RuntimeStatus(
                         running: true,
@@ -467,13 +490,17 @@ private final class DaemonController: @unchecked Sendable {
                         wifiReason: trust.reason,
                         vpnActive: vpn.active,
                         vpnSummary: vpn.summary,
-                        routerIp: wifi.routerIp,
-                        routerMac: wifi.routerMac,
+                        routerIp: trust.isWired ? (wifi.wiredAdapters.first(where: { $0.interfaceName == trust.activeInterface })?.routerIp ?? wifi.routerIp) : wifi.routerIp,
+                        routerMac: trust.isWired ? (wifi.wiredAdapters.first(where: { $0.interfaceName == trust.activeInterface })?.routerMac ?? wifi.routerMac) : wifi.routerMac,
                         ssid: wifi.ssidRedacted ? nil : wifi.ssid,
                         matchedNetworkName: trust.matchedName,
                         lastTrustedSsid: lastTrustedSsid,
                         primaryInterface: wifi.primaryInterface,
-                        untrustedWiredIfaces: wifi.untrustedWiredIfaces,
+                        untrustedWiredIfaces: trust.untrustedWiredIfaces.isEmpty ? nil : trust.untrustedWiredIfaces,
+                        activeEgressInterface: trust.activeInterface,
+                        activeIsWired: trust.isWired,
+                        activeNetworkName: activeDispName,
+                        wiredAdapters: wifi.wiredAdapters,
                         updatedAt: Self.nowString()
                     )
                 )
@@ -600,7 +627,11 @@ private func runStatus(store: ConfigStore) -> Int32 {
         ssid: wifi.ssidRedacted ? nil : wifi.ssid,
         matchedNetworkName: trust.matchedName,
         primaryInterface: wifi.primaryInterface,
-        untrustedWiredIfaces: wifi.untrustedWiredIfaces,
+        untrustedWiredIfaces: trust.untrustedWiredIfaces.isEmpty ? nil : trust.untrustedWiredIfaces,
+        activeEgressInterface: trust.activeInterface,
+        activeIsWired: trust.isWired,
+        activeNetworkName: trust.matchedName ?? (wifi.ssidRedacted ? nil : wifi.ssid),
+        wiredAdapters: wifi.wiredAdapters,
         updatedAt: persisted?.updatedAt ?? ""
     )
     let enc = JSONEncoder()

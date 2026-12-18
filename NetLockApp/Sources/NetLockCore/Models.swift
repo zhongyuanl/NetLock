@@ -91,12 +91,55 @@ public struct GatewayFingerprint: Codable, Equatable, Sendable {
     }
 }
 
+public struct WiredAdapterInfo: Codable, Equatable, Sendable {
+    public var name: String
+    public var interfaceName: String
+    public var hardwareName: String
+    public var linkUp: Bool
+    public var hasDefaultRoute: Bool
+    public var ipAddress: String?
+    public var routerIp: String?
+    public var routerMac: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case interfaceName = "interface_name"
+        case hardwareName = "hardware_name"
+        case linkUp = "link_up"
+        case hasDefaultRoute = "has_default_route"
+        case ipAddress = "ip_address"
+        case routerIp = "router_ip"
+        case routerMac = "router_mac"
+    }
+
+    public init(
+        name: String,
+        interfaceName: String,
+        hardwareName: String = "",
+        linkUp: Bool = false,
+        hasDefaultRoute: Bool = false,
+        ipAddress: String? = nil,
+        routerIp: String? = nil,
+        routerMac: String? = nil
+    ) {
+        self.name = name
+        self.interfaceName = interfaceName
+        self.hardwareName = hardwareName
+        self.linkUp = linkUp
+        self.hasDefaultRoute = hasDefaultRoute
+        self.ipAddress = ipAddress
+        self.routerIp = routerIp
+        self.routerMac = routerMac?.lowercased()
+    }
+}
+
 public struct GuardConfig: Codable, Equatable, Sendable {
     public var wifiIface: String
     public var serviceName: String
     public var guardEnabled: Bool
     public var allowedSsids: [String]
     public var blockedSsids: [String]
+    public var knownWiredNetworks: [String]
     public var lastTrustedSsid: String?
     public var trustedFingerprints: [String: GatewayFingerprint]
     public var blockedFingerprints: [String: GatewayFingerprint]
@@ -121,6 +164,7 @@ public struct GuardConfig: Codable, Equatable, Sendable {
         case guardEnabled = "guard_enabled"
         case allowedSsids = "allowed_ssids"
         case blockedSsids = "blocked_ssids"
+        case knownWiredNetworks = "known_wired_networks"
         case lastTrustedSsid = "last_trusted_ssid"
         case trustedFingerprints = "trusted_fingerprints"
         case blockedFingerprints = "blocked_fingerprints"
@@ -147,6 +191,7 @@ public struct GuardConfig: Codable, Equatable, Sendable {
             guardEnabled: true,
             allowedSsids: [],
             blockedSsids: [],
+            knownWiredNetworks: [],
             lastTrustedSsid: nil,
             trustedFingerprints: [:],
             blockedFingerprints: [:],
@@ -173,6 +218,7 @@ public struct GuardConfig: Codable, Equatable, Sendable {
         guardEnabled: Bool = true,
         allowedSsids: [String] = [],
         blockedSsids: [String] = [],
+        knownWiredNetworks: [String] = [],
         lastTrustedSsid: String? = nil,
         trustedFingerprints: [String: GatewayFingerprint] = [:],
         blockedFingerprints: [String: GatewayFingerprint] = [:],
@@ -196,6 +242,7 @@ public struct GuardConfig: Codable, Equatable, Sendable {
         self.guardEnabled = guardEnabled
         self.allowedSsids = allowedSsids
         self.blockedSsids = blockedSsids
+        self.knownWiredNetworks = knownWiredNetworks
         self.lastTrustedSsid = lastTrustedSsid
         self.trustedFingerprints = trustedFingerprints
         self.blockedFingerprints = blockedFingerprints
@@ -223,6 +270,7 @@ public struct GuardConfig: Codable, Equatable, Sendable {
         guardEnabled = try c.decodeIfPresent(Bool.self, forKey: .guardEnabled) ?? def.guardEnabled
         allowedSsids = try c.decodeIfPresent([String].self, forKey: .allowedSsids) ?? def.allowedSsids
         blockedSsids = try c.decodeIfPresent([String].self, forKey: .blockedSsids) ?? def.blockedSsids
+        knownWiredNetworks = try c.decodeIfPresent([String].self, forKey: .knownWiredNetworks) ?? def.knownWiredNetworks
         lastTrustedSsid = try c.decodeIfPresent(String.self, forKey: .lastTrustedSsid)
         trustedFingerprints = try c.decodeIfPresent([String: GatewayFingerprint].self, forKey: .trustedFingerprints) ?? def.trustedFingerprints
         blockedFingerprints = try c.decodeIfPresent([String: GatewayFingerprint].self, forKey: .blockedFingerprints) ?? def.blockedFingerprints
@@ -254,6 +302,7 @@ public struct WifiState: Sendable, Equatable {
     public var ssidRedacted: Bool
     public var primaryInterface: String?
     public var untrustedWiredIfaces: [String]
+    public var wiredAdapters: [WiredAdapterInfo]
 
     public init(
         interface: String = "en0",
@@ -265,7 +314,8 @@ public struct WifiState: Sendable, Equatable {
         ssid: String? = nil,
         ssidRedacted: Bool = false,
         primaryInterface: String? = nil,
-        untrustedWiredIfaces: [String] = []
+        untrustedWiredIfaces: [String] = [],
+        wiredAdapters: [WiredAdapterInfo] = []
     ) {
         self.interface = interface
         self.serviceName = serviceName
@@ -277,6 +327,7 @@ public struct WifiState: Sendable, Equatable {
         self.ssidRedacted = ssidRedacted
         self.primaryInterface = primaryInterface
         self.untrustedWiredIfaces = untrustedWiredIfaces
+        self.wiredAdapters = wiredAdapters
     }
 }
 
@@ -303,7 +354,7 @@ public struct VpnState: Sendable, Equatable {
 }
 
 public struct RuntimeStatus: Codable, Equatable, Sendable {
-    public static let currentDaemonVersion = "1.4.3"
+    public static let currentDaemonVersion = "1.4.4"
 
     public var running: Bool
     public var daemonVersion: String?
@@ -321,6 +372,10 @@ public struct RuntimeStatus: Codable, Equatable, Sendable {
     public var lastTrustedSsid: String?
     public var primaryInterface: String?
     public var untrustedWiredIfaces: [String]?
+    public var activeEgressInterface: String?
+    public var activeIsWired: Bool?
+    public var activeNetworkName: String?
+    public var wiredAdapters: [WiredAdapterInfo]?
     public var updatedAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -340,6 +395,10 @@ public struct RuntimeStatus: Codable, Equatable, Sendable {
         case lastTrustedSsid = "last_trusted_ssid"
         case primaryInterface = "primary_interface"
         case untrustedWiredIfaces = "untrusted_wired_ifaces"
+        case activeEgressInterface = "active_egress_interface"
+        case activeIsWired = "active_is_wired"
+        case activeNetworkName = "active_network_name"
+        case wiredAdapters = "wired_adapters"
         case updatedAt = "updated_at"
     }
 
@@ -360,6 +419,10 @@ public struct RuntimeStatus: Codable, Equatable, Sendable {
         lastTrustedSsid: String? = nil,
         primaryInterface: String? = nil,
         untrustedWiredIfaces: [String]? = nil,
+        activeEgressInterface: String? = nil,
+        activeIsWired: Bool? = nil,
+        activeNetworkName: String? = nil,
+        wiredAdapters: [WiredAdapterInfo]? = nil,
         updatedAt: String = ""
     ) {
         self.running = running
@@ -378,6 +441,10 @@ public struct RuntimeStatus: Codable, Equatable, Sendable {
         self.lastTrustedSsid = lastTrustedSsid
         self.primaryInterface = primaryInterface
         self.untrustedWiredIfaces = untrustedWiredIfaces
+        self.activeEgressInterface = activeEgressInterface
+        self.activeIsWired = activeIsWired
+        self.activeNetworkName = activeNetworkName
+        self.wiredAdapters = wiredAdapters
         self.updatedAt = updatedAt
     }
 }
@@ -388,12 +455,26 @@ public struct WifiNetworkItem: Identifiable, Equatable, Sendable {
     public var rule: WifiRule
     public var isCurrent: Bool
     public var hasFingerprint: Bool
+    public var isWired: Bool
+    public var isConnected: Bool
+    public var hardwareSubtitle: String?
 
-    public init(ssid: String, rule: WifiRule, isCurrent: Bool = false, hasFingerprint: Bool = false) {
+    public init(
+        ssid: String,
+        rule: WifiRule,
+        isCurrent: Bool = false,
+        hasFingerprint: Bool = false,
+        isWired: Bool = false,
+        isConnected: Bool = false,
+        hardwareSubtitle: String? = nil
+    ) {
         self.ssid = ssid
         self.rule = rule
         self.isCurrent = isCurrent
         self.hasFingerprint = hasFingerprint
+        self.isWired = isWired
+        self.isConnected = isConnected
+        self.hardwareSubtitle = hardwareSubtitle
     }
 }
 

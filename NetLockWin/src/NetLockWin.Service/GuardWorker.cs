@@ -229,9 +229,8 @@ public sealed class GuardWorker : BackgroundService
                         _store.AppendLog("已关闭保护并无损还原电脑默认网络（后台服务继续免密待命）");
                     }
 
-                    WriteStatus(wifiOff, vpnOff, trustOff.Trusted,
-                        _currentMode == PfMode.Lockdown ? "未开启 NetLock 保护时启动了 VPN，已立即断网拦截" : trustOff.Reason,
-                        trustOff.MatchedName);
+                    WriteStatus(wifiOff, vpnOff, trustOff,
+                        _currentMode == PfMode.Lockdown ? "未开启 NetLock 保护时启动了 VPN，已立即断网拦截" : trustOff.Reason);
 
                     WaitForNextCycle(cfg.PollIntervalSec, stoppingToken);
                     continue;
@@ -281,7 +280,8 @@ public sealed class GuardWorker : BackgroundService
                             }
                         }
                         var wifiCheck = _wifi.GetWifiState(_wifiIface, _serviceName);
-                        WriteStatus(wifiCheck, vpnCheck, false, "NetLock 未运行却启动了 VPN，已立即切断外网", null, PfMode.Lockdown);
+                        WriteStatus(wifiCheck, vpnCheck, new TrustEvaluation(false, null, "NetLock 未运行却启动了 VPN，已立即切断外网"),
+                            "NetLock 未运行却启动了 VPN，已立即切断外网", PfMode.Lockdown);
                         WaitForNextCycle(cfg.PollIntervalSec, stoppingToken);
                         continue;
                     }
@@ -333,13 +333,15 @@ public sealed class GuardWorker : BackgroundService
                 var wifi = probedWifi ?? _wifi.GetWifiState(_wifiIface, _serviceName);
                 var vpn = _vpn.GetVpnState(cfg.WatchProxyPorts, cfg.ExpectedVpnIfaces, cfg.VpnDetectMode);
 
-                // F-07 parity with macOS: If LOCKDOWN blocked DHCP renewal after user switched Wi-Fi in Windows,
-                // briefly open ReconnectProbe (DHCPv4/v6 + ICMP only) so the new Wi-Fi can obtain its gateway IP/MAC.
+                // F-07 parity with macOS: If LOCKDOWN blocked DHCP renewal after user switched Wi-Fi or plugged in a USB/wired adapter,
+                // briefly open ReconnectProbe (DHCPv4/v6 + ICMP only) so the new network can obtain its gateway IP/MAC.
+                bool activeWiredMissingGw = wifi.WiredAdapters.Any(w => w.LinkUp && (string.IsNullOrWhiteSpace(w.RouterIp) || string.IsNullOrWhiteSpace(w.RouterMac)));
+                bool activeWiredReady = wifi.WiredAdapters.Any(w => w.LinkUp && !string.IsNullOrWhiteSpace(w.RouterIp) && !string.IsNullOrWhiteSpace(w.RouterMac));
                 bool wifiActiveOrSwitching = _wifi.HasActiveOrConnectingWlan() || wifi.LinkUp;
                 bool missingGatewayOrLink = !wifi.LinkUp
                     || string.IsNullOrWhiteSpace(wifi.RouterIp)
                     || string.IsNullOrWhiteSpace(wifi.RouterMac);
-                bool needsDhcpProbe = probedWifi is null && ((missingGatewayOrLink && wifiActiveOrSwitching) || preLockFlag);
+                bool needsDhcpProbe = probedWifi is null && ((missingGatewayOrLink && wifiActiveOrSwitching && !activeWiredReady) || activeWiredMissingGw || preLockFlag);
                 if (_currentMode == PfMode.Lockdown && needsDhcpProbe && (nowMonoTicks - _lastDhcpProbeTicks) >= 3500)
                 {
                     _lastDhcpProbeTicks = nowMonoTicks;
@@ -350,7 +352,7 @@ public sealed class GuardWorker : BackgroundService
 
                 var trust = GuardStateMachine.IsWifiTrusted(wifi, cfg);
 
-                if (trust.Trusted && !string.IsNullOrWhiteSpace(trust.MatchedName))
+                if (trust.Trusted && !string.IsNullOrWhiteSpace(trust.MatchedName) && !trust.IsWired)
                 {
                     _lastTrustedSsid = trust.MatchedName;
                 }
@@ -415,7 +417,7 @@ public sealed class GuardWorker : BackgroundService
                     _lastProbeTicks = nowMonoTicks;
                 }
 
-                WriteStatus(wifi, vpn, trust.Trusted, trust.Reason, trust.MatchedName);
+                WriteStatus(wifi, vpn, trust, trust.Reason);
                 WaitForNextCycle(cfg.PollIntervalSec, stoppingToken);
             }
         }
@@ -445,9 +447,14 @@ public sealed class GuardWorker : BackgroundService
         }
     }
 
-    private void WriteStatus(WifiState wifi, VpnState vpn, bool wifiOk, string wifiReason, string? matchedName, PfMode? modeOverride = null)
+    private void WriteStatus(WifiState wifi, VpnState vpn, TrustEvaluation trust, string wifiReason, PfMode? modeOverride = null)
     {
         var mode = modeOverride ?? _currentMode;
+        var activeWired = trust.IsWired
+            ? wifi.WiredAdapters.FirstOrDefault(w => string.Equals(w.InterfaceName, trust.ActiveInterface, StringComparison.OrdinalIgnoreCase))
+            : null;
+        var activeDispName = trust.MatchedName ?? (trust.IsWired ? null : (wifi.SsidRedacted ? null : wifi.Ssid));
+
         _store.WriteStatus(new RuntimeStatus
         {
             Running = true,
@@ -455,17 +462,21 @@ public sealed class GuardWorker : BackgroundService
             Pid = Environment.ProcessId,
             SessionArmed = _sessionArmed,
             PfMode = mode.ToWireString(),
-            WifiOk = wifiOk,
+            WifiOk = trust.Trusted,
             WifiReason = wifiReason,
             VpnActive = vpn.Active,
             VpnSummary = vpn.Summary,
-            RouterIp = wifi.RouterIp,
-            RouterMac = wifi.RouterMac,
+            RouterIp = activeWired?.RouterIp ?? wifi.RouterIp,
+            RouterMac = activeWired?.RouterMac ?? wifi.RouterMac,
             Ssid = wifi.SsidRedacted ? null : wifi.Ssid,
-            MatchedNetworkName = matchedName,
+            MatchedNetworkName = trust.MatchedName,
             LastTrustedSsid = _lastTrustedSsid,
             PrimaryInterface = wifi.PrimaryInterface,
-            UntrustedWiredIfaces = wifi.UntrustedWiredIfaces,
+            UntrustedWiredIfaces = trust.UntrustedWiredIfaces is { Count: > 0 } ? new List<string>(trust.UntrustedWiredIfaces) : null,
+            ActiveEgressInterface = trust.ActiveInterface,
+            ActiveIsWired = trust.IsWired,
+            ActiveNetworkName = activeDispName,
+            WiredAdapters = wifi.WiredAdapters,
             UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
         });
     }
@@ -580,9 +591,7 @@ public sealed class GuardWorker : BackgroundService
             return (firstRealWifi.Name, firstRealWifi.Name);
         }
 
-        return !string.IsNullOrWhiteSpace(cfg.WifiIface)
-            ? (cfg.WifiIface, cfg.ServiceName)
-            : detected;
+        return ("WLAN", "WLAN");
     }
 
     private static bool IsNetLockUiRunning()

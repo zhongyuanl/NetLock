@@ -112,6 +112,9 @@ public sealed class GuardConfig
     [JsonPropertyName("blocked_ssids")]
     public List<string> BlockedSsids { get; set; } = new();
 
+    [JsonPropertyName("known_wired_networks")]
+    public List<string> KnownWiredNetworks { get; set; } = new();
+
     [JsonPropertyName("last_trusted_ssid")]
     public string? LastTrustedSsid { get; set; }
 
@@ -173,6 +176,7 @@ public sealed class GuardConfig
         GuardEnabled = true,
         AllowedSsids = new List<string>(),
         BlockedSsids = new List<string>(),
+        KnownWiredNetworks = new List<string>(),
         LastTrustedSsid = null,
         TrustedFingerprints = new Dictionary<string, GatewayFingerprint>(StringComparer.Ordinal),
         BlockedFingerprints = new Dictionary<string, GatewayFingerprint>(StringComparer.Ordinal),
@@ -212,6 +216,7 @@ public sealed class GuardConfig
             GuardEnabled = GuardEnabled,
             AllowedSsids = new List<string>(AllowedSsids),
             BlockedSsids = new List<string>(BlockedSsids),
+            KnownWiredNetworks = new List<string>(KnownWiredNetworks),
             LastTrustedSsid = LastTrustedSsid,
             TrustedFingerprints = trusted,
             BlockedFingerprints = blocked,
@@ -234,6 +239,39 @@ public sealed class GuardConfig
     }
 }
 
+public sealed record WiredAdapterInfo
+{
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("interface_name")]
+    public string InterfaceName { get; init; } = string.Empty;
+
+    [JsonPropertyName("hardware_name")]
+    public string HardwareName { get; init; } = string.Empty;
+
+    [JsonPropertyName("link_up")]
+    public bool LinkUp { get; init; }
+
+    [JsonPropertyName("has_default_route")]
+    public bool HasDefaultRoute { get; init; }
+
+    [JsonPropertyName("ip_address")]
+    public string? IpAddress { get; init; }
+
+    [JsonPropertyName("router_ip")]
+    public string? RouterIp { get; init; }
+
+    private readonly string? _routerMac;
+
+    [JsonPropertyName("router_mac")]
+    public string? RouterMac
+    {
+        get => _routerMac;
+        init => _routerMac = string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
+    }
+}
+
 public sealed record WifiState
 {
     public string Interface { get; init; } = "Wi-Fi";
@@ -247,6 +285,7 @@ public sealed record WifiState
     public bool SsidRedacted { get; init; }
     public string? PrimaryInterface { get; init; }
     public List<string> UntrustedWiredIfaces { get; init; } = new();
+    public List<WiredAdapterInfo> WiredAdapters { get; init; } = new();
 }
 
 public sealed record VpnState
@@ -309,6 +348,18 @@ public sealed class RuntimeStatus
     [JsonPropertyName("untrusted_wired_ifaces")]
     public List<string>? UntrustedWiredIfaces { get; set; }
 
+    [JsonPropertyName("active_egress_interface")]
+    public string? ActiveEgressInterface { get; set; }
+
+    [JsonPropertyName("active_is_wired")]
+    public bool? ActiveIsWired { get; set; }
+
+    [JsonPropertyName("active_network_name")]
+    public string? ActiveNetworkName { get; set; }
+
+    [JsonPropertyName("wired_adapters")]
+    public List<WiredAdapterInfo>? WiredAdapters { get; set; }
+
     [JsonPropertyName("updated_at")]
     public string UpdatedAt { get; set; } = string.Empty;
 }
@@ -317,7 +368,10 @@ public sealed record WifiNetworkItem(
     string Ssid,
     WifiRule Rule,
     bool IsCurrent = false,
-    bool HasFingerprint = false
+    bool HasFingerprint = false,
+    bool IsWired = false,
+    bool IsConnected = false,
+    string? HardwareSubtitle = null
 );
 
 public sealed class AuditRecord
@@ -344,7 +398,10 @@ public sealed class AuditRecord
 public sealed record TrustEvaluation(
     bool Trusted,
     string? MatchedName,
-    string Reason
+    string Reason,
+    string? ActiveInterface = null,
+    bool IsWired = false,
+    IReadOnlyList<string>? UntrustedWiredIfaces = null
 );
 
 public sealed record GuardStepEvaluation(

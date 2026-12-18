@@ -11,7 +11,9 @@ public enum PfAnchorManager {
     public static func buildAnchorRules(
         mode: PfMode,
         wifiIface: String = "en0",
-        vpnIfaces: [String] = []
+        vpnIfaces: [String] = [],
+        trustedPhysicalIfaces: [String]? = nil,
+        probePhysicalIfaces: [String]? = nil
     ) -> String {
         var lines = [
             "# NetGate PF sub-anchor rules (mode=\(mode.rawValue))",
@@ -22,14 +24,23 @@ public enum PfAnchorManager {
         case .standby, .off:
             lines.append("pass quick all")
         case .trusted:
-            lines.append("pass quick on \(wifiIface) all")
+            let allowedPhys = (trustedPhysicalIfaces?.isEmpty == false) ? trustedPhysicalIfaces! : [wifiIface]
+            for iface in allowedPhys {
+                lines.append("pass quick on \(iface) all")
+            }
+            if !allowedPhys.contains(wifiIface) {
+                lines.append("block drop quick on \(wifiIface) all")
+            }
             for iface in vpnIfaces {
                 lines.append("pass quick on \(iface) all")
             }
         case .reconnectProbe:
-            lines.append("pass quick on \(wifiIface) inet proto udp from any port 68 to any port 67")
-            lines.append("pass quick on \(wifiIface) inet proto udp from any port 67 to any port 68")
-            lines.append("pass quick on \(wifiIface) inet proto icmp from (\(wifiIface)) to (\(wifiIface):network)")
+            let probePhys = (probePhysicalIfaces?.isEmpty == false) ? probePhysicalIfaces! : [wifiIface]
+            for iface in probePhys {
+                lines.append("pass quick on \(iface) inet proto udp from any port 68 to any port 67")
+                lines.append("pass quick on \(iface) inet proto udp from any port 67 to any port 68")
+                lines.append("pass quick on \(iface) inet proto icmp from (\(iface)) to (\(iface):network)")
+            }
             lines.append("block drop quick all")
         case .lockdown:
             lines.append("block drop quick all")
@@ -94,9 +105,17 @@ public enum PfAnchorManager {
         _ mode: PfMode,
         wifiIface: String = "en0",
         vpnIfaces: [String] = [],
+        trustedPhysicalIfaces: [String]? = nil,
+        probePhysicalIfaces: [String]? = nil,
         initialLoad: Bool = false
     ) -> (Bool, String) {
-        let rules = buildAnchorRules(mode: mode, wifiIface: wifiIface, vpnIfaces: vpnIfaces)
+        let rules = buildAnchorRules(
+            mode: mode,
+            wifiIface: wifiIface,
+            vpnIfaces: vpnIfaces,
+            trustedPhysicalIfaces: trustedPhysicalIfaces,
+            probePhysicalIfaces: probePhysicalIfaces
+        )
         do {
             try rules.write(toFile: anchorFilePath, atomically: true, encoding: .utf8)
         } catch {

@@ -204,10 +204,46 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    private WiredAdapterInfo? ActiveWiredAdapter
+    {
+        get
+        {
+            var adapters = _currentWifi.WiredAdapters.Count > 0
+                ? _currentWifi.WiredAdapters
+                : (_status.WiredAdapters ?? new List<WiredAdapterInfo>());
+            var active = adapters.Where(w => w.LinkUp && (w.HasDefaultRoute || !string.IsNullOrWhiteSpace(w.RouterIp))).ToList();
+            if (active.Count == 0) return null;
+            var prim = _currentWifi.PrimaryInterface ?? _status.PrimaryInterface;
+            return active.FirstOrDefault(w => string.Equals(w.InterfaceName, prim, StringComparison.OrdinalIgnoreCase) || w.HasDefaultRoute)
+                ?? active[0];
+        }
+    }
+
+    public bool IsActiveWired
+    {
+        get
+        {
+            if (_status.ActiveIsWired == true) return true;
+            var w = ActiveWiredAdapter;
+            if (w is not null)
+            {
+                var prim = _currentWifi.PrimaryInterface ?? _status.PrimaryInterface;
+                if (string.Equals(prim, w.InterfaceName, StringComparison.OrdinalIgnoreCase) || !_currentWifi.LinkUp)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     public string CurrentNetworkDisplayName
     {
         get
         {
+            var w = ActiveWiredAdapter;
+            if (w is not null && IsActiveWired) return w.Name;
+            if (!string.IsNullOrWhiteSpace(_status.ActiveNetworkName)) return _status.ActiveNetworkName!;
             if (!string.IsNullOrWhiteSpace(_currentWifi.Ssid)) return _currentWifi.Ssid!;
             if (!string.IsNullOrWhiteSpace(_status.MatchedNetworkName)) return _status.MatchedNetworkName!;
             if (!string.IsNullOrWhiteSpace(_status.Ssid)) return _status.Ssid!;
@@ -219,11 +255,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         get
         {
+            var w = ActiveWiredAdapter;
+            if (w is not null && IsActiveWired) return w.Name;
+            if (!string.IsNullOrWhiteSpace(_status.ActiveNetworkName)) return _status.ActiveNetworkName!;
             if (!string.IsNullOrWhiteSpace(_currentWifi.Ssid)) return _currentWifi.Ssid!;
             if (!string.IsNullOrWhiteSpace(_status.MatchedNetworkName)) return _status.MatchedNetworkName!;
             if (!string.IsNullOrWhiteSpace(_status.Ssid)) return _status.Ssid!;
             if (!string.IsNullOrWhiteSpace(_currentWifi.RouterIp ?? _status.RouterIp))
-                return $"未知 Wi-Fi ({_currentWifi.RouterIp ?? _status.RouterIp})";
+                return $"未知网络 ({_currentWifi.RouterIp ?? _status.RouterIp})";
             return "未连接";
         }
     }
@@ -248,7 +287,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string StatusSubtitle => UiState switch
     {
         ProtectionUiState.Off => "打开右侧开关后，一旦使用 VPN 就会自动保护",
-        ProtectionUiState.Standby => $"正在使用「{CurrentNetworkDisplayName}」；一旦检测到开启 VPN，将自动锁定只走允许的 Wi-Fi",
+        ProtectionUiState.Standby => $"正在使用「{CurrentNetworkDisplayName}」；一旦检测到开启 VPN，将自动保护",
         ProtectionUiState.Trusted => $"当前正在用「{CurrentNetworkDisplayName}」配合 VPN 安全上网",
         ProtectionUiState.Lockdown => string.IsNullOrWhiteSpace(_status.WifiReason)
             ? "当前网络不在允许名单，已暂停联网防止泄漏"
@@ -391,18 +430,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (_isDemoMode) return;
         _currentWifi = LocalProbe.GetCurrentWifiSnapshot(_config.WifiIface, _config.ServiceName);
         var saved = LocalProbe.GetSavedWifiProfiles();
-        var merged = new List<string>(saved);
-        foreach (var s in _config.AllowedSsids.Concat(_config.BlockedSsids))
+        var merged = new List<string>();
+        var liveWired = _currentWifi.WiredAdapters.Count > 0
+            ? _currentWifi.WiredAdapters
+            : (_status.WiredAdapters ?? new List<WiredAdapterInfo>());
+
+        foreach (var w in liveWired.Where(x => x.LinkUp))
         {
-            if (!merged.Contains(s, StringComparer.Ordinal)) merged.Add(s);
+            if (!merged.Contains(w.Name, StringComparer.Ordinal)) merged.Add(w.Name);
         }
         if (!string.IsNullOrWhiteSpace(_currentWifi.Ssid) && !merged.Contains(_currentWifi.Ssid!, StringComparer.Ordinal))
         {
-            merged.Insert(0, _currentWifi.Ssid!);
+            merged.Add(_currentWifi.Ssid!);
         }
         if (!string.IsNullOrWhiteSpace(_status.Ssid) && !merged.Contains(_status.Ssid!, StringComparer.Ordinal))
         {
-            merged.Insert(0, _status.Ssid!);
+            merged.Add(_status.Ssid!);
+        }
+        foreach (var s in _config.AllowedSsids.Concat(_config.BlockedSsids).Concat(_config.KnownWiredNetworks))
+        {
+            if (!merged.Contains(s, StringComparer.Ordinal)) merged.Add(s);
+        }
+        foreach (var w in liveWired)
+        {
+            if (!merged.Contains(w.Name, StringComparer.Ordinal)) merged.Add(w.Name);
+        }
+        foreach (var s in saved)
+        {
+            if (!merged.Contains(s, StringComparer.Ordinal)) merged.Add(s);
         }
         _cachedProfiles = merged;
         RebuildNetworkCollections(force: false);
@@ -430,6 +485,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var allowedSet = new HashSet<string>(_config.AllowedSsids, StringComparer.Ordinal);
         var blockedSet = new HashSet<string>(_config.BlockedSsids, StringComparer.Ordinal);
+        var liveWired = _currentWifi.WiredAdapters.Count > 0
+            ? _currentWifi.WiredAdapters
+            : (_status.WiredAdapters ?? new List<WiredAdapterInfo>());
+        var wiredByName = new Dictionary<string, WiredAdapterInfo>(StringComparer.Ordinal);
+        foreach (var w in liveWired)
+        {
+            wiredByName.TryAdd(w.Name, w);
+        }
+        var wiredNames = new HashSet<string>(_config.KnownWiredNetworks, StringComparer.Ordinal);
+        foreach (var w in liveWired) wiredNames.Add(w.Name);
+
         var curSsid = !string.IsNullOrWhiteSpace(_currentWifi.Ssid)
             ? _currentWifi.Ssid!
             : (!string.IsNullOrWhiteSpace(_status.Ssid) ? _status.Ssid! : (_status.MatchedNetworkName ?? string.Empty));
@@ -439,9 +505,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _filter,
             q,
             curSsid,
+            string.Join(",", liveWired.Select(w => $"{w.Name}:{w.LinkUp}:{w.HasDefaultRoute}")),
             string.Join(",", _cachedProfiles),
             string.Join(",", _config.AllowedSsids),
-            string.Join(",", _config.BlockedSsids));
+            string.Join(",", _config.BlockedSsids),
+            string.Join(",", _config.KnownWiredNetworks));
 
         if (!force && string.Equals(sig, _lastNetworkSignature, StringComparison.Ordinal))
         {
@@ -455,9 +523,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
             WifiRule rule = allowedSet.Contains(ssid)
                 ? WifiRule.Allow
                 : (blockedSet.Contains(ssid) ? WifiRule.Block : WifiRule.None);
-            bool isCur = !string.IsNullOrWhiteSpace(curSsid) && string.Equals(curSsid, ssid, StringComparison.Ordinal);
             bool hasFp = _config.TrustedFingerprints.ContainsKey(ssid) || _config.BlockedFingerprints.ContainsKey(ssid);
-            allItems.Add(new WifiNetworkItem(ssid, rule, isCur, hasFp));
+            bool isWired = wiredNames.Contains(ssid);
+            if (isWired)
+            {
+                wiredByName.TryGetValue(ssid, out var adapter);
+                bool connected = adapter?.LinkUp == true;
+                bool isCur = connected && (
+                    adapter?.HasDefaultRoute == true
+                    || !string.IsNullOrWhiteSpace(adapter?.RouterIp)
+                    || (_status.ActiveIsWired == true && string.Equals(_status.ActiveNetworkName, ssid, StringComparison.Ordinal)));
+                string sub = connected
+                    ? (string.IsNullOrWhiteSpace(adapter?.HardwareName) ? $"USB / 有线 · {adapter?.InterfaceName}" : $"USB / 有线 · {adapter!.HardwareName}")
+                    : "USB / 有线 · 未插入";
+                allItems.Add(new WifiNetworkItem(ssid, rule, isCur, hasFp, IsWired: true, IsConnected: connected, HardwareSubtitle: sub));
+            }
+            else
+            {
+                bool isCur = !string.IsNullOrWhiteSpace(curSsid) && string.Equals(curSsid, ssid, StringComparison.Ordinal);
+                allItems.Add(new WifiNetworkItem(ssid, rule, isCur, hasFp, IsWired: false, IsConnected: isCur));
+            }
         }
 
         FilteredNetworks.Clear();
@@ -598,27 +683,33 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void SetWifiRule(string ssid, WifiRule rule)
     {
         if (string.IsNullOrWhiteSpace(ssid)) return;
+        var liveWired = _currentWifi.WiredAdapters.Count > 0
+            ? _currentWifi.WiredAdapters
+            : (_status.WiredAdapters ?? new List<WiredAdapterInfo>());
+        var wiredAdapter = liveWired.FirstOrDefault(w => string.Equals(w.Name, ssid, StringComparison.Ordinal));
+        bool isWiredDevice = wiredAdapter is not null
+            || _config.KnownWiredNetworks.Contains(ssid, StringComparer.Ordinal)
+            || FilteredNetworks.Any(n => n.IsWired && string.Equals(n.Ssid, ssid, StringComparison.Ordinal));
+
+        string? curName = isWiredDevice ? (wiredAdapter?.LinkUp == true ? wiredAdapter.Name : null) : (_currentWifi.Ssid ?? _status.Ssid);
+        string? curIp = isWiredDevice ? wiredAdapter?.RouterIp : (_currentWifi.RouterIp ?? _status.RouterIp);
+        string? curMac = isWiredDevice ? wiredAdapter?.RouterMac : (_currentWifi.RouterMac ?? _status.RouterMac);
+
         if (_isDemoMode)
         {
-            GuardStateMachine.ApplyWifiRule(_config, ssid, rule, _currentWifi.Ssid, _currentWifi.RouterIp, _currentWifi.RouterMac);
+            GuardStateMachine.ApplyWifiRule(_config, ssid, rule, curName, curIp, curMac, isWiredDevice);
             RebuildNetworkCollections(force: true);
             RaiseAllComputedIfChanged(force: true);
             ShowFlyoutInline(rule == WifiRule.Allow ? $"已将「{ssid}」设为允许" : $"已将「{ssid}」移出允许名单");
             return;
         }
 
-        GuardStateMachine.ApplyWifiRule(
-            _config,
-            ssid,
-            rule,
-            _currentWifi.Ssid ?? _status.Ssid,
-            _currentWifi.RouterIp ?? _status.RouterIp,
-            _currentWifi.RouterMac ?? _status.RouterMac);
+        GuardStateMachine.ApplyWifiRule(_config, ssid, rule, curName, curIp, curMac, isWiredDevice);
 
         _config = _store.SaveConfigPreservingExternalGuard(_config, preserveExternalGuard: true);
         if (rule == WifiRule.Allow && _config.GuardEnabled
             && (_status.PfMode is "LOCKDOWN" or "RECONNECT_PROBE")
-            && string.IsNullOrWhiteSpace(_currentWifi.RouterIp ?? _status.RouterIp))
+            && string.IsNullOrWhiteSpace(curIp))
         {
             _store.SendReconnectSignal("PROBE_ONLY");
         }
@@ -627,7 +718,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         string msg = rule switch
         {
-            WifiRule.Allow => $"已允许连接「{ssid}」",
+            WifiRule.Allow => isWiredDevice ? $"已将有线/USB 网络「{ssid}」设为允许并绑定指纹" : $"已允许连接「{ssid}」",
             WifiRule.Block => $"已拦截「{ssid}」",
             _ => $"已将「{ssid}」移出允许名单"
         };

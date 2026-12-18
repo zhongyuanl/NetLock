@@ -443,13 +443,13 @@ public struct MenuBarPopoverView: View {
                 onLayoutChanged?(348)
             } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: "wifi")
+                    Image(systemName: vm.isActiveWired ? "cable.connector" : "wifi")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(vm.uiState == .trusted ? brandBlue : secondaryInk)
                         .frame(width: 20, height: 20)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Wi-Fi · \(vm.menuBarWifiTitle)")
+                        Text("\(vm.isActiveWired ? "USB/有线" : "Wi-Fi") · \(vm.menuBarWifiTitle)")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(primaryInk)
                             .lineLimit(1)
@@ -509,7 +509,7 @@ public struct MenuBarPopoverView: View {
 
                 Spacer()
 
-                Text("Wi-Fi")
+                Text("可用网络")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(primaryInk)
 
@@ -517,7 +517,7 @@ public struct MenuBarPopoverView: View {
 
                 Button {
                     vm.refreshAll()
-                    vm.showToast("已刷新 Wi-Fi 列表")
+                    vm.showToast("已刷新网络列表")
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold))
@@ -627,6 +627,8 @@ public struct MenuBarPopoverView: View {
             Button {
                 if item.isCurrent {
                     vm.showToast("当前正在使用「\(item.ssid)」")
+                } else if item.isWired {
+                    vm.showToast("有线/USB 设备插入后将自动识别放行")
                 } else {
                     vm.connectToWifi(ssid: item.ssid)
                 }
@@ -636,7 +638,7 @@ public struct MenuBarPopoverView: View {
                         Circle()
                             .fill(iconBg)
                             .frame(width: 26, height: 26)
-                        Image(systemName: "wifi")
+                        Image(systemName: item.isWired ? "cable.connector" : "wifi")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(item.isCurrent ? Color.white : primaryInk)
                     }
@@ -651,9 +653,13 @@ public struct MenuBarPopoverView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(statusSkyBlue)
                         } else if item.isCurrent {
-                            Text("当前正在使用")
+                            Text(item.isWired ? "USB/有线 · 当前正在使用" : "当前正在使用")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(statusSkyBlue)
+                        } else if item.isWired {
+                            Text(item.isConnected ? "USB/有线 · 已连接" : "USB/有线 · 未插入")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(secondaryInk)
                         }
                     }
                     Spacer(minLength: 4)
@@ -662,7 +668,7 @@ public struct MenuBarPopoverView: View {
             }
             .buttonStyle(.plain)
 
-            if item.isCurrent {
+            if item.isCurrent || item.isWired {
                 Text("已允许")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(allowInkGreen)
@@ -721,7 +727,7 @@ public struct MenuBarPopoverView: View {
                 Circle()
                     .fill(iconBg)
                     .frame(width: 26, height: 26)
-                Image(systemName: "wifi")
+                Image(systemName: item.isWired ? "cable.connector" : "wifi")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(item.isCurrent ? brandRed : secondaryInk)
             }
@@ -732,9 +738,13 @@ public struct MenuBarPopoverView: View {
                     .foregroundStyle(item.isCurrent ? primaryInk : secondaryInk)
                     .lineLimit(1)
                 if item.isCurrent {
-                    Text("当前正在使用 · 已拦截")
+                    Text(item.isWired ? "USB/有线 · 当前正在使用 · 已拦截" : "当前正在使用 · 已拦截")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(brandRed)
+                } else if item.isWired {
+                    Text(item.isConnected ? "USB/有线 · 已插入" : "USB/有线 · 未插入")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(secondaryInk)
                 }
             }
 

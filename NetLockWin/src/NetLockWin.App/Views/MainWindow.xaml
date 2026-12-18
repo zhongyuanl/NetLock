@@ -554,7 +554,7 @@
 
                     <TextBlock x:Name="WifiListHeading"
                                Grid.Column="0"
-                               Text="选择哪些 Wi-Fi 可以连"
+                               Text="选择哪些网络可以连"
                                FontSize="13"
                                FontWeight="SemiBold"
                                VerticalAlignment="Center"/>

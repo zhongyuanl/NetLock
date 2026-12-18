@@ -192,7 +192,7 @@ public struct MainWindowView: View {
     private var wifiSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("选择哪些 Wi-Fi 可以连")
+                Text("选择哪些网络可以连")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
 
@@ -227,7 +227,7 @@ public struct MainWindowView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    TextField("搜索 Wi-Fi...", text: $vm.searchQuery)
+                    TextField("搜索 Wi-Fi 或 USB 设备...", text: $vm.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                 }
@@ -264,7 +264,7 @@ public struct MainWindowView: View {
                             Image(systemName: "wifi.slash")
                                 .font(.system(size: 24))
                                 .foregroundStyle(.tertiary)
-                            Text("没有匹配的已知 Wi-Fi")
+                            Text("没有匹配的已知网络")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                         }
@@ -295,9 +295,10 @@ public struct MainWindowView: View {
     private func wifiRow(_ item: WifiNetworkItem) -> some View {
         let isAllowed = item.rule == .allow
         let iconColor: Color = isAllowed ? .green : .secondary
+        let symbolName = item.isWired ? "cable.connector" : "wifi"
 
         return HStack(spacing: 12) {
-            Image(systemName: "wifi")
+            Image(systemName: symbolName)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(iconColor)
                 .frame(width: 18)
@@ -306,6 +307,14 @@ public struct MainWindowView: View {
                 Text(item.ssid)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
+                if item.isWired {
+                    Text(item.isConnected ? "USB/有线" : "USB/有线 · 未插入")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }
                 if item.isCurrent {
                     Text("当前在用")
                         .font(.system(size: 11, weight: .semibold))

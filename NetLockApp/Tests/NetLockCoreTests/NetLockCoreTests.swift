@@ -282,6 +282,86 @@ runSuite("NativeEventMonitor filters virtual NIC noise while preserving physical
     expect(globalIp.shouldNotify && globalIp.requirePreLock, "Global IPv4 change must require immediate pre-lock")
 }
 
+runSuite("USB/Wired F50 Pro trust, fingerprint spoofing, PF pinning, and Plan B blocked-Wi-Fi veto") {
+    let f50 = WiredAdapterInfo(
+        name: "F50 Pro",
+        interfaceName: "en7",
+        hardwareName: "F50 Pro",
+        linkUp: true,
+        hasDefaultRoute: true,
+        ipAddress: "192.168.0.100",
+        routerIp: "192.168.0.1",
+        routerMac: "02:00:00:00:00:f5"
+    )
+    var cfg = GuardConfig(
+        allowedSsids: ["MyRouter_5G", "F50 Pro"],
+        blockedSsids: ["Corp-WiFi"],
+        knownWiredNetworks: ["F50 Pro"],
+        lastTrustedSsid: "F50 Pro",
+        trustedFingerprints: [
+            "MyRouter_5G": GatewayFingerprint(routerIp: "192.168.1.1", routerMac: "02:00:00:00:00:01"),
+            "F50 Pro": GatewayFingerprint(routerIp: "192.168.0.1", routerMac: "02:00:00:00:00:f5"),
+        ]
+    )
+
+    // 1. Allowed USB F50 Pro with Wi-Fi disconnected => TRUSTED on en7
+    let f50Only = WifiState(
+        interface: "en0",
+        linkUp: false,
+        primaryInterface: "en7",
+        wiredAdapters: [f50]
+    )
+    let okEval = GuardStateMachine.isWifiTrusted(wifi: f50Only, cfg: cfg)
+    expect(okEval.trusted && okEval.isWired && okEval.activeInterface == "en7", "Allowed F50 Pro should be trusted on en7")
+    expect(okEval.matchedName == "F50 Pro", "Matched name must be F50 Pro")
+
+    // PF TRUSTED mode pins en7 and explicitly seals en0
+    let pfF50 = PfAnchorManager.buildAnchorRules(mode: .trusted, wifiIface: "en0", vpnIfaces: ["utun6"], trustedPhysicalIfaces: ["en7"])
+    expect(pfF50.contains("pass quick on en7 all"), "PF must pass trusted USB iface en7")
+    expect(pfF50.contains("block drop quick on en0 all"), "PF must block unused Wi-Fi en0 when trusting en7")
+
+    // 2. Plan B: F50 Pro allowed + Wi-Fi still connected to BLOCKED Wi-Fi => LOCKDOWN veto
+    let f50PlusBlockedWifi = WifiState(
+        interface: "en0",
+        linkUp: true,
+        ipAddress: "172.18.0.10",
+        routerIp: "172.18.0.1",
+        routerMac: "02:00:00:00:00:02",
+        ssid: "Corp-WiFi",
+        ssidRedacted: false,
+        primaryInterface: "en7",
+        wiredAdapters: [f50]
+    )
+    let vetoEval = GuardStateMachine.isWifiTrusted(wifi: f50PlusBlockedWifi, cfg: cfg)
+    expect(!vetoEval.trusted, "Plan B must reject even when F50 Pro is primary if blocked Wi-Fi is still connected")
+    expect(vetoEval.reason.contains("断开"), "Veto reason must instruct user to disconnect blocked Wi-Fi")
+
+    // 3. Spoofed/different router MAC on same USB port => LOCKDOWN
+    let spoofedWired = WiredAdapterInfo(
+        name: "F50 Pro",
+        interfaceName: "en7",
+        hardwareName: "F50 Pro",
+        linkUp: true,
+        hasDefaultRoute: true,
+        ipAddress: "10.0.0.5",
+        routerIp: "192.168.0.1",
+        routerMac: "02:00:00:00:00:99"
+    )
+    let spoofEval = GuardStateMachine.isWifiTrusted(
+        wifi: WifiState(interface: "en0", linkUp: false, primaryInterface: "en7", wiredAdapters: [spoofedWired]),
+        cfg: cfg
+    )
+    expect(!spoofEval.trusted, "Wired adapter with mismatched gateway MAC must fail")
+
+    // 4. resolvePreferredReconnectSsid skips wired F50 Pro and picks Wi-Fi
+    expect(GuardStateMachine.resolvePreferredReconnectSsid(cfg: cfg) == "MyRouter_5G", "Wireless reconnect must skip wired F50 Pro")
+
+    // 5. Unconfigured wired adapter => LOCKDOWN
+    cfg.allowedSsids = ["MyRouter_5G"]
+    let unallowedEval = GuardStateMachine.isWifiTrusted(wifi: f50Only, cfg: cfg)
+    expect(!unallowedEval.trusted, "Unallowed wired adapter must fail closed")
+}
+
 if failCount > 0 {
     exit(1)
 }
