@@ -1,0 +1,28 @@
+# macOS Finder & editor artifacts
+.DS_Store
+*.swp
+*~
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime state
+.state/
+
+# Build outputs & packaged DMGs (binary releases stored in dist/archive/)
+build/
+dist/
+.swiftpm/
+NetLockApp/.build/
+NetLockApp/.swiftpm/
+
+# Memory consolidation snapshots
+memory/.snapshots/
+
+# Windows .NET build artifacts
+NetLockWin/**/bin/
+NetLockWin/**/obj/
+NetLockWin/**/Payload/
+NetLockWin/.vs/

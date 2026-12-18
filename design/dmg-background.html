@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 680px;
+    height: 450px;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas {
+    width: 680px;
+    height: 450px;
+    position: relative;
+    background:
+      radial-gradient(circle at 24% 44%, rgba(0, 122, 255, 0.08) 0%, transparent 42%),
+      radial-gradient(circle at 76% 44%, rgba(16, 185, 129, 0.07) 0%, transparent 42%),
+      linear-gradient(180deg, #F7FAFF 0%, #FFFFFF 55%, #F3F6FB 100%);
+  }
+  .grid-bg {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(0, 122, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0, 122, 255, 0.035) 1px, transparent 1px);
+    background-size: 28px 28px;
+    -webkit-mask-image: radial-gradient(ellipse at center, black 45%, transparent 82%);
+    pointer-events: none;
+  }
+  .header {
+    position: absolute;
+    top: 30px;
+    left: 0;
+    right: 0;
+    z-index: 2;
+    text-align: center;
+  }
+  .brand {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #1D1D1F;
+  }
+  .tagline {
+    font-size: 13px;
+    color: #6E6E73;
+    margin-top: 5px;
+  }
+  .center-guide {
+    position: absolute;
+    top: 178px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .drag-caption {
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: #515154;
+  }
+  .strip-bar {
+    position: absolute;
+    bottom: 62px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1px solid rgba(60, 60, 67, 0.10);
+    border-radius: 999px;
+    padding: 9px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    white-space: nowrap;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  }
+  .strip-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #2C2C2E;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot.green { background: #10B981; }
+  .dot.blue { background: #007AFF; }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="grid-bg"></div>
+
+    <div class="header">
+      <div class="brand">NetLock</div>
+      <div class="tagline">专用 Wi-Fi × VPN 物理隔离安全闸</div>
+    </div>
+
+    <!-- Finder renders NetLock.app at (165, 198) and Applications at (515, 198) -->
+    <div class="center-guide">
+      <svg width="160" height="24" viewBox="0 0 160 24" fill="none">
+        <line x1="8" y1="12" x2="147" y2="12" stroke="#007AFF" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="M139 5.5 L151 12 L139 18.5 Z" fill="#007AFF"/>
+      </svg>
+      <span class="drag-caption">拖入右侧即可安装</span>
+    </div>
+
+    <div class="strip-bar">
+      <span class="strip-item"><i class="dot green"></i>后台切网瞬时拦截</span>
+      <span class="strip-item"><i class="dot blue"></i>随 VPN 自动启停</span>
+      <span class="strip-item"><i class="dot blue"></i>不改已有 Wi-Fi 密码</span>
+    </div>
+  </div>
+</body>
+</html>

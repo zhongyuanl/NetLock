@@ -1,0 +1,57 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{6D663B4F-E102-4C34-9206-805AA678F2EC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetLockWin.Core", "src\NetLockWin.Core\NetLockWin.Core.csproj", "{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{C4278E49-B33C-42B2-975F-1EB91D67B5DB}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetLockWin.Core.Tests", "tests\NetLockWin.Core.Tests\NetLockWin.Core.Tests.csproj", "{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetLockWin.Service", "src\NetLockWin.Service\NetLockWin.Service.csproj", "{298D01D3-F413-473C-B316-811A6A29854A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetLockWin.App", "src\NetLockWin.App\NetLockWin.App.csproj", "{81FD9879-D20B-45AF-8739-541F16E785CA}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetLockWin.Setup", "src\NetLockWin.Setup\NetLockWin.Setup.csproj", "{A557C3B0-6BDC-41FD-9F74-212B5BC374DF}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{298D01D3-F413-473C-B316-811A6A29854A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{298D01D3-F413-473C-B316-811A6A29854A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{298D01D3-F413-473C-B316-811A6A29854A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{298D01D3-F413-473C-B316-811A6A29854A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{81FD9879-D20B-45AF-8739-541F16E785CA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{81FD9879-D20B-45AF-8739-541F16E785CA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{81FD9879-D20B-45AF-8739-541F16E785CA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{81FD9879-D20B-45AF-8739-541F16E785CA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A557C3B0-6BDC-41FD-9F74-212B5BC374DF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A557C3B0-6BDC-41FD-9F74-212B5BC374DF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A557C3B0-6BDC-41FD-9F74-212B5BC374DF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A557C3B0-6BDC-41FD-9F74-212B5BC374DF}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{4A85AAF8-6A7A-4DA3-8DE3-CB20CBB5067B} = {6D663B4F-E102-4C34-9206-805AA678F2EC}
+		{F2FA1549-76E7-48B2-ADE9-98D2C1986F5B} = {C4278E49-B33C-42B2-975F-1EB91D67B5DB}
+		{298D01D3-F413-473C-B316-811A6A29854A} = {6D663B4F-E102-4C34-9206-805AA678F2EC}
+		{81FD9879-D20B-45AF-8739-541F16E785CA} = {6D663B4F-E102-4C34-9206-805AA678F2EC}
+		{A557C3B0-6BDC-41FD-9F74-212B5BC374DF} = {6D663B4F-E102-4C34-9206-805AA678F2EC}
+	EndGlobalSection
+EndGlobal

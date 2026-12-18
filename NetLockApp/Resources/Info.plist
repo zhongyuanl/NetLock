@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>NetLock</string>
+  <key>CFBundleExecutable</key>
+  <string>NetLockApp</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.netlock.app</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>NetLock</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.3.20</string>
+  <key>CFBundleVersion</key>
+  <string>50</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>NetLock 需要读取当前连接的 Wi-Fi 名称，用于在启用 VPN 时校验当前网络是否在允许列表中，防止后台静默跳网。</string>
+  <key>NSLocationUsageDescription</key>
+  <string>NetLock 需要读取当前连接的 Wi-Fi 名称，用于在启用 VPN 时校验当前网络是否在允许列表中，防止后台静默跳网。</string>
+</dict>
+</plist>
