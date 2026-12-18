@@ -284,7 +284,7 @@ public static class InstallerEngine
                 key.SetValue("DisplayVersion", AppVersion);
                 key.SetValue("Publisher", "NetLock");
                 key.SetValue("InstallLocation", installDir);
-                key.SetValue("DisplayIcon", appExePath);
+                key.SetValue("DisplayIcon", $"{appExePath},0");
                 key.SetValue("UninstallString", $"\"{uninstallExe}\" --uninstall");
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
@@ -369,6 +369,7 @@ public static class InstallerEngine
         var ps = $"$s=(New-Object -COM WScript.Shell).CreateShortcut('{lnkPath.Replace("'", "''")}');" +
                  $"$s.TargetPath='{targetPath.Replace("'", "''")}';" +
                  $"$s.WorkingDirectory='{workDir.Replace("'", "''")}';" +
+                 $"$s.IconLocation='{targetPath.Replace("'", "''")},0';" +
                  $"$s.Description='{description.Replace("'", "''")}';" +
                  (string.IsNullOrEmpty(args) ? "" : $"$s.Arguments='{args.Replace("'", "''")}';") +
                  "$s.Save()";

@@ -88,3 +88,23 @@ done
 
 iconutil -c icns "$ICONSET" -o "$OUT_DIR/AppIcon.icns"
 echo "[OK] Generated transparent-corner edgeless $OUT_DIR/AppIcon.icns"
+
+WIN_ICO="$ROOT/NetLockWin/assets/app.ico"
+mkdir -p "$(dirname "$WIN_ICO")"
+PY_PIL="/opt/homebrew/bin/python3"
+if [[ ! -x "$PY_PIL" ]] || ! "$PY_PIL" -c "import PIL" >/dev/null 2>&1; then
+  PY_PIL="/usr/bin/python3"
+fi
+if "$PY_PIL" -c "import PIL" >/dev/null 2>&1; then
+  "$PY_PIL" - "$BASE_PNG" "$WIN_ICO" <<'PY'
+import sys
+from PIL import Image
+
+img = Image.open(sys.argv[1]).convert("RGBA")
+sizes = [(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)]
+img.save(sys.argv[2], format="ICO", sizes=sizes)
+PY
+  echo "[OK] Generated multi-resolution Windows icon $WIN_ICO"
+elif [[ ! -f "$WIN_ICO" ]]; then
+  echo "[WARN] Pillow not found; skipped regenerating $WIN_ICO" >&2
+fi

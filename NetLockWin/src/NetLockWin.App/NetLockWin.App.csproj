@@ -11,6 +11,7 @@
     <AssemblyName>NetLock</AssemblyName>
     <RootNamespace>NetLockWin.App</RootNamespace>
     <Version>0.3.20</Version>
+    <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
