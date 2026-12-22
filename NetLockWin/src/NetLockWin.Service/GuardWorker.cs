@@ -26,9 +26,12 @@ public sealed class GuardWorker : BackgroundService
     private string _wifiIface = "WLAN";
     private string _serviceName = "WLAN";
     private string? _lastTrustedSsid;
+    private readonly DeadProxyDebouncer _deadProxyDebouncer = new(requiredConsecutiveHits: 3);
     private long _lastProbeTicks;
     private long _lastDhcpProbeTicks;
     private long _lastAutoReconnectTicks;
+    private long _lastProxyHealTicks;
+    private long _lastBaselineCaptureTicks;
 
     public GuardWorker(IHostApplicationLifetime lifetime, int? testSeconds = null)
     {
@@ -77,6 +80,11 @@ public sealed class GuardWorker : BackgroundService
             lock (_snapshotLock)
             {
                 _ = _snapshot.Restore(_store);
+                var initVpn = _vpn.GetVpnState(cfg.WatchProxyPorts, cfg.ExpectedVpnIfaces, cfg.VpnDetectMode);
+                foreach (var line in VpnAndProxyInspector.ReconcileImmediate(_store, initVpn.Active, restoreBaselineProxies: !initVpn.Active, _wifiIface))
+                {
+                    _store.AppendLog(line);
+                }
             }
         }
 
@@ -165,6 +173,12 @@ public sealed class GuardWorker : BackgroundService
                     if (!finalVpn.Active)
                     {
                         _sessionArmed = false;
+                        foreach (var line in VpnAndProxyInspector.ReconcileImmediate(_store, vpnActive: false, restoreBaselineProxies: false, _wifiIface))
+                        {
+                            _store.AppendLog(line);
+                        }
+                        _deadProxyDebouncer.Reset();
+                        _lastBaselineCaptureTicks = 0;
                         _store.AppendLog("已确认 VPN/代理完全退出，自动解除本轮锁定并恢复正常上网");
                     }
                     else
@@ -222,12 +236,20 @@ public sealed class GuardWorker : BackgroundService
                         lock (_snapshotLock)
                         {
                             _ = _snapshot.Restore(_store);
+                            foreach (var line in VpnAndProxyInspector.ReconcileImmediate(_store, vpnOff.Active, restoreBaselineProxies: !vpnOff.Active, _wifiIface))
+                            {
+                                _store.AppendLog(line);
+                            }
                         }
+                        _deadProxyDebouncer.Reset();
+                        _lastBaselineCaptureTicks = 0;
                         _sessionArmed = false;
                         _currentMode = PfMode.Off;
                         _store.ClearAllControlFlags();
                         _store.AppendLog("已关闭保护并无损还原电脑默认网络（后台服务继续免密待命）");
                     }
+
+                    RunPassiveProxyHealingIfDue(cfg, vpnOff.Active, Environment.TickCount64);
 
                     WriteStatus(wifiOff, vpnOff, trustOff,
                         _currentMode == PfMode.Lockdown ? "未开启 NetLock 保护时启动了 VPN，已立即断网拦截" : trustOff.Reason);
@@ -386,7 +408,14 @@ public sealed class GuardWorker : BackgroundService
                     }
                 }
 
+                bool prevArmed = _sessionArmed;
                 _sessionArmed = step.SessionArmed;
+                if (!_sessionArmed && prevArmed)
+                {
+                    _lastProxyHealTicks = 0;
+                }
+
+                RunPassiveProxyHealingIfDue(cfg, vpn.Active, nowMonoTicks);
 
                 // F-12: Auto-reconnect to last trusted Wi-Fi when locked down & enabled
                 if (_currentMode == PfMode.Lockdown && cfg.AutoReconnectTrusted && (nowMonoTicks - _lastAutoReconnectTicks) >= 8000)
@@ -430,6 +459,10 @@ public sealed class GuardWorker : BackgroundService
             lock (_snapshotLock)
             {
                 _ = _snapshot.Restore(_store);
+                foreach (var line in VpnAndProxyInspector.ReconcileImmediate(_store, vpnActive: false, restoreBaselineProxies: true, _wifiIface))
+                {
+                    _store.AppendLog(line);
+                }
             }
             _store.WriteStatus(new RuntimeStatus
             {
@@ -479,6 +512,32 @@ public sealed class GuardWorker : BackgroundService
             WiredAdapters = wifi.WiredAdapters,
             UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
         });
+    }
+
+    private void RunPassiveProxyHealingIfDue(GuardConfig cfg, bool vpnActive, long nowMonoTicks)
+    {
+        bool netlockOwnsDns = cfg.GuardEnabled && (cfg.LockDns || !string.Equals(cfg.DnsMode, DnsPresetModes.FollowVpn, StringComparison.OrdinalIgnoreCase));
+        if (!vpnActive && !netlockOwnsDns && (_lastBaselineCaptureTicks == 0 || (nowMonoTicks - _lastBaselineCaptureTicks) >= 60_000))
+        {
+            _lastBaselineCaptureTicks = nowMonoTicks;
+            _ = VpnAndProxyInspector.CaptureHealthyBaseline(_store, _wifiIface);
+        }
+
+        if (_lastProxyHealTicks != 0 && (nowMonoTicks - _lastProxyHealTicks) < 5_000)
+        {
+            return;
+        }
+        _lastProxyHealTicks = nowMonoTicks;
+
+        var msgs = VpnAndProxyInspector.ReconcileProxyAndDns(_store, vpnActive, _deadProxyDebouncer, restoreBaselineProxies: false, _wifiIface);
+        foreach (var line in msgs)
+        {
+            _store.AppendLog(line);
+        }
+        if (msgs.Count > 0 && !vpnActive && !netlockOwnsDns)
+        {
+            _lastBaselineCaptureTicks = 0;
+        }
     }
 
     private void WaitForNextCycle(double pollIntervalSec, CancellationToken stoppingToken)

@@ -78,21 +78,11 @@ public sealed class NetworkSnapshotManager
             return null;
         }
 
+        bool dns53Alive = VpnAndProxyInspector.IsLocalDns53Listening();
         foreach (var iface in snapshot.Interfaces)
         {
-            if (iface.DnsDhcp || iface.DnsServers.Count == 0)
-            {
-                RunNetsh($"interface ipv4 set dnsservers name=\"{EscapeArg(iface.InterfaceName)}\" source=dhcp");
-            }
-            else
-            {
-                RunNetsh($"interface ipv4 set dnsservers name=\"{EscapeArg(iface.InterfaceName)}\" static {iface.DnsServers[0]} primary no");
-                for (int i = 1; i < iface.DnsServers.Count; i++)
-                {
-                    RunNetsh($"interface ipv4 add dnsservers name=\"{EscapeArg(iface.InterfaceName)}\" {iface.DnsServers[i]} index={i + 1} no");
-                }
-            }
-
+            var (useDhcp, safeServers) = ProxyRecoveryRules.SanitizeRestoreDns(iface.DnsDhcp, iface.DnsServers, dns53Alive);
+            ApplyAdapterDns(iface.InterfaceName, useDhcp, safeServers);
             SetInterfaceIpv6Enabled(iface.InterfaceName, iface.Ipv6Enabled);
         }
 
@@ -100,7 +90,23 @@ public sealed class NetworkSnapshotManager
         return snapshot;
     }
 
-    private static (bool DnsDhcp, List<string> Servers) ReadInterfaceDnsConfig(string interfaceGuid)
+    public static void ApplyAdapterDns(string interfaceName, bool useDhcp, IReadOnlyList<string> servers)
+    {
+        if (useDhcp || servers.Count == 0)
+        {
+            RunNetsh($"interface ipv4 set dnsservers name=\"{EscapeArg(interfaceName)}\" source=dhcp");
+        }
+        else
+        {
+            RunNetsh($"interface ipv4 set dnsservers name=\"{EscapeArg(interfaceName)}\" static {servers[0]} primary no");
+            for (int i = 1; i < servers.Count; i++)
+            {
+                RunNetsh($"interface ipv4 add dnsservers name=\"{EscapeArg(interfaceName)}\" {servers[i]} index={i + 1} no");
+            }
+        }
+    }
+
+    public static (bool DnsDhcp, List<string> Servers) ReadInterfaceDnsConfig(string interfaceGuid)
     {
         try
         {

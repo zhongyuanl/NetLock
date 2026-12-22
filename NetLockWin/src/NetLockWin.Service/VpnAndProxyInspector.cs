@@ -16,7 +16,9 @@ namespace NetLockWin.Service;
 public sealed class VpnAndProxyInspector
 {
     private const int AF_INET = 2;
+    private const int AF_INET6 = 23;
     private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
+    private const int UDP_TABLE_OWNER_PID = 1;
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
     private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
     private const int INTERNET_OPTION_REFRESH = 37;
@@ -218,20 +220,36 @@ public sealed class VpnAndProxyInspector
 
     public static void ClearStaleLoopbackWinInetProxy()
     {
+        _ = ReconcileImmediate(store: null, vpnActive: false, restoreBaselineProxies: false, wifiIface: "WLAN");
+    }
+
+    public static bool CaptureHealthyBaseline(ConfigStore store, string wifiIface)
+    {
+        var existing = store.LoadProxyBaseline() ?? new ProxyBaselineSnapshot();
         bool changed = false;
-        foreach (var subPath in EnumerateInternetSettingsPaths())
+
+        foreach (var (root, subKey, label) in EnumerateInternetSettingsEntries())
         {
             try
             {
-                using var key = subPath.Root.OpenSubKey(subPath.SubKey, writable: true);
+                using var key = root.OpenSubKey(subKey, writable: false);
                 if (key is null) continue;
-                var enableVal = key.GetValue("ProxyEnable");
-                bool enabled = enableVal is int iv && iv == 1;
-                var serverVal = key.GetValue("ProxyServer") as string;
-                var ports = IpAndProcessRules.ParseWinInetLoopbackProxyPorts(enabled, serverVal);
-                if (ports.Count > 0)
+                bool enabled = key.GetValue("ProxyEnable") is int iv && iv == 1;
+                string server = (key.GetValue("ProxyServer") as string ?? string.Empty).Trim();
+                // Never record a loopback proxy as healthy baseline
+                if (ProxyRecoveryRules.HasAnyLoopbackProxy(enabled, server)) continue;
+
+                var entry = new WinInetProxyBaseline
                 {
-                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                    HiveKey = label,
+                    ProxyEnable = enabled,
+                    ProxyServer = server
+                };
+                if (!existing.WinInet.TryGetValue(label, out var prev)
+                    || prev.ProxyEnable != entry.ProxyEnable
+                    || !string.Equals(prev.ProxyServer, entry.ProxyServer, StringComparison.Ordinal))
+                {
+                    existing.WinInet[label] = entry;
                     changed = true;
                 }
             }
@@ -241,17 +259,206 @@ public sealed class VpnAndProxyInspector
             }
         }
 
-        if (changed)
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            var kind = IpAndProcessRules.ClassifyNetworkAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType, wifiIface);
+            if (kind != AdapterKind.Wifi && kind != AdapterKind.WiredPhysical) continue;
+
+            var (dnsDhcp, dnsServers) = NetworkSnapshotManager.ReadInterfaceDnsConfig(nic.Id);
+            if (!dnsDhcp && dnsServers.Any(s => ProxyRecoveryRules.IsLoopbackHost(s) || ProxyRecoveryRules.IsFakeIpDns(s)))
+            {
+                continue;
+            }
+
+            var entry = new AdapterDnsBaseline
+            {
+                InterfaceName = nic.Name,
+                InterfaceGuid = nic.Id,
+                DnsDhcp = dnsDhcp,
+                DnsServers = dnsServers
+            };
+            if (!existing.Adapters.TryGetValue(nic.Id, out var prev)
+                || prev.DnsDhcp != entry.DnsDhcp
+                || !prev.DnsServers.SequenceEqual(entry.DnsServers, StringComparer.Ordinal))
+            {
+                existing.Adapters[nic.Id] = entry;
+                changed = true;
+            }
+        }
+
+        if (changed || !File.Exists(store.ProxyBaselinePath))
+        {
+            existing.SavedAt = DateTime.UtcNow.ToString("O");
+            store.SaveProxyBaseline(existing);
+        }
+        return changed;
+    }
+
+    public static List<string> ReconcileImmediate(
+        ConfigStore? store,
+        bool vpnActive,
+        bool restoreBaselineProxies,
+        string wifiIface)
+        => ReconcileProxyAndDns(store, vpnActive, debouncer: null, restoreBaselineProxies, wifiIface);
+
+    /// <summary>
+    /// Scans all logged-in user WinINET hives (HKCU + HKU\&lt;SID&gt;) and physical adapters for:
+    /// (1) enabled loopback proxies whose port has no IPv4/IPv6 TCP listener (sets ProxyEnable=0 only, preserves ProxyServer),
+    /// (2) dead loopback DNS (port 53 not listening) or fake-IP DNS (198.18.0.0/15 without active VPN),
+    /// and optionally restores clean non-loopback baseline corporate proxies on explicit restore.
+    /// </summary>
+    public static List<string> ReconcileProxyAndDns(
+        ConfigStore? store,
+        bool vpnActive,
+        DeadProxyDebouncer? debouncer,
+        bool restoreBaselineProxies,
+        string wifiIface)
+    {
+        var messages = new List<string>();
+        var baseline = store?.LoadProxyBaseline();
+        var listeningPorts = GetLoopbackListeningPortOwners();
+        bool IsPortListening(int port) => listeningPorts.ContainsKey(port);
+        bool? dns53AliveCache = null;
+        bool IsDnsAlive() => dns53AliveCache ??= IsLocalDns53Listening();
+
+        var deadProxies = new List<(RegistryKey Root, string SubKey, DeadProxyEntry Entry)>();
+        var deadDns = new List<(NetworkInterface Nic, DeadDnsEntry Entry)>();
+
+        var entries = EnumerateInternetSettingsEntries().ToList();
+        foreach (var (root, subKey, label) in entries)
+        {
+            try
+            {
+                using var key = root.OpenSubKey(subKey, writable: false);
+                if (key is null) continue;
+                bool enabled = key.GetValue("ProxyEnable") is int iv && iv == 1;
+                string? server = key.GetValue("ProxyServer") as string;
+                var dead = ProxyRecoveryRules.EvaluateWinInetDeadTarget(label, enabled, server, IsPortListening);
+                if (dead is not null)
+                {
+                    deadProxies.Add((root, subKey, dead));
+                }
+            }
+            catch
+            {
+                // Ignore inaccessible hive.
+            }
+        }
+
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            var kind = IpAndProcessRules.ClassifyNetworkAdapter(nic.Name, nic.Description, nic.NetworkInterfaceType, wifiIface);
+            if (kind != AdapterKind.Wifi && kind != AdapterKind.WiredPhysical) continue;
+
+            var (dnsDhcp, dnsServers) = NetworkSnapshotManager.ReadInterfaceDnsConfig(nic.Id);
+            if (dnsDhcp || dnsServers.Count == 0) continue;
+
+            bool hasLoopback = dnsServers.Any(ProxyRecoveryRules.IsLoopbackHost);
+            bool hasFakeIp = dnsServers.Any(ProxyRecoveryRules.IsFakeIpDns);
+            bool unhealthy = (hasLoopback && !IsDnsAlive()) || (hasFakeIp && !vpnActive);
+            if (unhealthy)
+            {
+                deadDns.Add((nic, new DeadDnsEntry(nic.Name, nic.Id, dnsServers)));
+            }
+        }
+
+        var allDeadSigs = deadProxies.Select(d => d.Entry.Signature)
+            .Concat(deadDns.Select(d => d.Entry.Signature))
+            .ToList();
+
+        HashSet<string> readySigs = debouncer is not null
+            ? debouncer.Observe(allDeadSigs)
+            : allDeadSigs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        bool winInetChanged = false;
+        foreach (var item in deadProxies)
+        {
+            if (!readySigs.Contains(item.Entry.Signature)) continue;
+            try
+            {
+                using var key = item.Root.OpenSubKey(item.SubKey, writable: true);
+                if (key is null) continue;
+                key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                winInetChanged = true;
+                messages.Add($"已自动关闭失效系统代理 ({item.Entry.HiveKey}: {item.Entry.ProxyServer})");
+            }
+            catch
+            {
+                // Ignore inaccessible hive.
+            }
+        }
+
+        foreach (var item in deadDns)
+        {
+            if (!readySigs.Contains(item.Entry.Signature)) continue;
+            var baseDns = baseline?.Adapters.TryGetValue(item.Entry.InterfaceGuid, out var baseEntry) == true && !baseEntry.DnsDhcp
+                ? ProxyRecoveryRules.FilterHealthyDns(baseEntry.DnsServers)
+                : new List<string>();
+            bool useDhcp = baseDns.Count == 0;
+            NetworkSnapshotManager.ApplyAdapterDns(item.Entry.InterfaceName, useDhcp, baseDns);
+            string targetDesc = useDhcp ? "自动 DHCP" : string.Join(", ", baseDns);
+            messages.Add($"已自动恢复 DNS 设置 ({item.Entry.InterfaceName}: {string.Join(", ", item.Entry.Servers)} -> {targetDesc})");
+        }
+
+        if (restoreBaselineProxies && baseline is not null)
+        {
+            foreach (var (root, subKey, label) in entries)
+            {
+                if (!baseline.WinInet.TryGetValue(label, out var baseProxy)
+                    || !baseProxy.ProxyEnable
+                    || string.IsNullOrWhiteSpace(baseProxy.ProxyServer))
+                {
+                    continue;
+                }
+                // Never restore a dead loopback proxy
+                var baseLoopback = IpAndProcessRules.ParseWinInetLoopbackProxyPorts(true, baseProxy.ProxyServer);
+                if (baseLoopback.Count > 0 && baseLoopback.All(p => !IsPortListening(p)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var key = root.OpenSubKey(subKey, writable: true);
+                    if (key is null) continue;
+                    bool curEnabled = key.GetValue("ProxyEnable") is int iv && iv == 1;
+                    string curServer = (key.GetValue("ProxyServer") as string ?? string.Empty).Trim();
+                    if (curEnabled && string.Equals(curServer, baseProxy.ProxyServer, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    key.SetValue("ProxyServer", baseProxy.ProxyServer, RegistryValueKind.String);
+                    key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                    winInetChanged = true;
+                    messages.Add($"已从快照恢复代理设置 ({label}: {baseProxy.ProxyServer})");
+                }
+                catch
+                {
+                    // Ignore inaccessible hive.
+                }
+            }
+        }
+
+        if (winInetChanged)
         {
             _ = InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
             _ = InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
         }
+
+        return messages;
     }
 
-    private static IEnumerable<(RegistryKey Root, string SubKey)> EnumerateInternetSettingsPaths()
+    public static bool IsLocalDns53Listening()
+    {
+        var tcp = GetLoopbackListeningPortOwners();
+        if (tcp.ContainsKey(53)) return true;
+        return HasLocalUdpPort(53, AF_INET) || HasLocalUdpPort(53, AF_INET6);
+    }
+
+    private static IEnumerable<(RegistryKey Root, string SubKey, string Label)> EnumerateInternetSettingsEntries()
     {
         const string rel = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-        yield return (Registry.CurrentUser, rel);
+        yield return (Registry.CurrentUser, rel, "HKCU");
 
         string[] sids;
         try
@@ -273,22 +480,32 @@ public sealed class VpnAndProxyInspector
             {
                 continue;
             }
-            yield return (Registry.Users, $@"{sid}\{rel}");
+            yield return (Registry.Users, $@"{sid}\{rel}", $@"HKU\{sid}");
         }
     }
+
+    private static IEnumerable<(RegistryKey Root, string SubKey)> EnumerateInternetSettingsPaths()
+        => EnumerateInternetSettingsEntries().Select(e => (e.Root, e.SubKey));
 
     private static Dictionary<int, List<int>> GetLoopbackListeningPortOwners()
     {
         var result = new Dictionary<int, List<int>>();
+        CollectTcpListenersIPv4(result);
+        CollectTcpListenersIPv6(result);
+        return result;
+    }
+
+    private static void CollectTcpListenersIPv4(Dictionary<int, List<int>> result)
+    {
         int bufferSize = 0;
         _ = GetExtendedTcpTable(IntPtr.Zero, ref bufferSize, true, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-        if (bufferSize <= 0) return result;
+        if (bufferSize <= 0) return;
 
         IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
         try
         {
             uint rc = GetExtendedTcpTable(buffer, ref bufferSize, true, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-            if (rc != 0) return result;
+            if (rc != 0) return;
 
             int numEntries = Marshal.ReadInt32(buffer, 0);
             int rowSize = Marshal.SizeOf<MIB_TCPROW_OWNER_PID>();
@@ -302,15 +519,7 @@ public sealed class VpnAndProxyInspector
                 // 0.0.0.0 (0) or 127.0.0.1 (0x0100007F in little endian)
                 if (addr == 0 || addr == 0x0100007Fu)
                 {
-                    if (!result.TryGetValue(port, out var pids))
-                    {
-                        pids = new List<int>();
-                        result[port] = pids;
-                    }
-                    if (!pids.Contains((int)row.dwOwningPid))
-                    {
-                        pids.Add((int)row.dwOwningPid);
-                    }
+                    AddPortOwner(result, port, (int)row.dwOwningPid);
                 }
             }
         }
@@ -318,8 +527,112 @@ public sealed class VpnAndProxyInspector
         {
             Marshal.FreeHGlobal(buffer);
         }
+    }
 
-        return result;
+    private static void CollectTcpListenersIPv6(Dictionary<int, List<int>> result)
+    {
+        int bufferSize = 0;
+        _ = GetExtendedTcpTable(IntPtr.Zero, ref bufferSize, true, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        if (bufferSize <= 0) return;
+
+        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
+        try
+        {
+            uint rc = GetExtendedTcpTable(buffer, ref bufferSize, true, AF_INET6, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            if (rc != 0) return;
+
+            int numEntries = Marshal.ReadInt32(buffer, 0);
+            int rowSize = Marshal.SizeOf<MIB_TCP6ROW_OWNER_PID>();
+            IntPtr rowPtr = IntPtr.Add(buffer, 4);
+
+            for (int i = 0; i < numEntries; i++)
+            {
+                var row = Marshal.PtrToStructure<MIB_TCP6ROW_OWNER_PID>(IntPtr.Add(rowPtr, i * rowSize));
+                var ip = new IPAddress(row.ucLocalAddr);
+                if (ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6Loopback))
+                {
+                    int port = IPAddress.NetworkToHostOrder((short)row.dwLocalPort) & 0xFFFF;
+                    AddPortOwner(result, port, (int)row.dwOwningPid);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore IPv6 table unavailability.
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static bool HasLocalUdpPort(int targetPort, int af)
+    {
+        int bufferSize = 0;
+        _ = GetExtendedUdpTable(IntPtr.Zero, ref bufferSize, true, af, UDP_TABLE_OWNER_PID, 0);
+        if (bufferSize <= 0) return false;
+
+        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
+        try
+        {
+            uint rc = GetExtendedUdpTable(buffer, ref bufferSize, true, af, UDP_TABLE_OWNER_PID, 0);
+            if (rc != 0) return false;
+
+            int numEntries = Marshal.ReadInt32(buffer, 0);
+            IntPtr rowPtr = IntPtr.Add(buffer, 4);
+            if (af == AF_INET)
+            {
+                int rowSize = Marshal.SizeOf<MIB_UDPROW_OWNER_PID>();
+                for (int i = 0; i < numEntries; i++)
+                {
+                    var row = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(IntPtr.Add(rowPtr, i * rowSize));
+                    int port = IPAddress.NetworkToHostOrder((short)row.dwLocalPort) & 0xFFFF;
+                    if (port == targetPort && (row.dwLocalAddr == 0 || row.dwLocalAddr == 0x0100007Fu))
+                    {
+                        return true;
+                    }
+                }
+            }
+            else
+            {
+                int rowSize = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
+                for (int i = 0; i < numEntries; i++)
+                {
+                    var row = Marshal.PtrToStructure<MIB_UDP6ROW_OWNER_PID>(IntPtr.Add(rowPtr, i * rowSize));
+                    int port = IPAddress.NetworkToHostOrder((short)row.dwLocalPort) & 0xFFFF;
+                    if (port == targetPort)
+                    {
+                        var ip = new IPAddress(row.ucLocalAddr);
+                        if (ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6Loopback))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore UDP query errors.
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return false;
+    }
+
+    private static void AddPortOwner(Dictionary<int, List<int>> result, int port, int pid)
+    {
+        if (!result.TryGetValue(port, out var pids))
+        {
+            pids = new List<int>();
+            result[port] = pids;
+        }
+        if (!pids.Contains(pid))
+        {
+            pids.Add(pid);
+        }
     }
 
     private static Dictionary<int, int> BuildParentPidMap()
@@ -440,6 +753,39 @@ public sealed class VpnAndProxyInspector
         public uint dwOwningPid;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_TCP6ROW_OWNER_PID
+    {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucLocalAddr;
+        public uint dwLocalScopeId;
+        public uint dwLocalPort;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucRemoteAddr;
+        public uint dwRemoteScopeId;
+        public uint dwRemotePort;
+        public uint dwState;
+        public uint dwOwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_UDPROW_OWNER_PID
+    {
+        public uint dwLocalAddr;
+        public uint dwLocalPort;
+        public uint dwOwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_UDP6ROW_OWNER_PID
+    {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucLocalAddr;
+        public uint dwLocalScopeId;
+        public uint dwLocalPort;
+        public uint dwOwningPid;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PROCESSENTRY32
     {
@@ -471,6 +817,9 @@ public sealed class VpnAndProxyInspector
 
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    private static extern uint GetExtendedUdpTable(IntPtr pUdpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);

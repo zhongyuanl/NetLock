@@ -77,7 +77,7 @@
 3. 打开 **NetLock**，将信任的 Wi-Fi 设为 **「允许」**，按提示完成一次后台守护授权即可生效。
 
 ### Windows（Windows 10 / 11，提供 x64 与 ARM64 版本）
-1. 普通 Intel / AMD 电脑下载 `NetLock-Setup-v0.3.20-x64.exe`；ARM 架构电脑（如骁龙本 / Parallels ARM 虚拟机）下载 `NetLock-Setup-v0.3.20-arm64.exe`。
+1. 普通 Intel / AMD 电脑下载 `NetLock-Setup-v0.3.21-x64.exe`；ARM 架构电脑（如骁龙本 / Parallels ARM 虚拟机）下载 `NetLock-Setup-v0.3.21-arm64.exe`。
 2. 双击运行单文件安装包（已内置运行环境，无需额外安装 .NET），通过 UAC 管理员授权自动安装后台服务（`NetLockService`）。
 3. 打开 **NetLock**，将信任的 Wi-Fi 设为 **「允许」**，开启保护开关即可。
 
@@ -118,7 +118,7 @@ bash scripts/build_dmg.sh
 dotnet test NetLockWin\tests\NetLockWin.Core.Tests\NetLockWin.Core.Tests.csproj -c Release
 
 # 编译打包 x64 与 ARM64 单文件安装包
-powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.20
+powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.21
 ```
 
 ---

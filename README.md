@@ -76,7 +76,7 @@ Download the latest installers from [**GitHub Releases**](https://github.com/zho
 3. Launch **NetLock**, mark your trusted Wi-Fi(s) as **Allowed**, and authorize the background helper once when prompted.
 
 ### Windows (Windows 10 / 11 — x64 & ARM64)
-1. Download `NetLock-Setup-v0.3.20-x64.exe` (Intel/AMD) or `NetLock-Setup-v0.3.20-arm64.exe` (ARM64).
+1. Download `NetLock-Setup-v0.3.21-x64.exe` (Intel/AMD) or `NetLock-Setup-v0.3.21-arm64.exe` (ARM64).
 2. Double-click the self-contained installer (no separate .NET runtime required) and approve the UAC prompt to install the WFP background service (`NetLockService`).
 3. Launch **NetLock**, mark your trusted Wi-Fi(s) as **Allowed**, and toggle protection ON.
 
@@ -117,7 +117,7 @@ Requirements: Windows 10/11, [.NET 8 SDK](https://dotnet.microsoft.com/download/
 dotnet test NetLockWin\tests\NetLockWin.Core.Tests\NetLockWin.Core.Tests.csproj -c Release
 
 # Build self-contained x64 & ARM64 single-file installers
-powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.20
+powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.21
 ```
 
 ---

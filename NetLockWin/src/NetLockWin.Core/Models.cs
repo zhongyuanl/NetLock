@@ -439,3 +439,42 @@ public sealed class NetworkSnapshot
     [JsonPropertyName("interfaces")]
     public List<InterfaceSnapshot> Interfaces { get; set; } = new();
 }
+
+public sealed class WinInetProxyBaseline
+{
+    [JsonPropertyName("hive_key")]
+    public string HiveKey { get; set; } = string.Empty;
+
+    [JsonPropertyName("proxy_enable")]
+    public bool ProxyEnable { get; set; }
+
+    [JsonPropertyName("proxy_server")]
+    public string ProxyServer { get; set; } = string.Empty;
+}
+
+public sealed class AdapterDnsBaseline
+{
+    [JsonPropertyName("interface_name")]
+    public string InterfaceName { get; set; } = string.Empty;
+
+    [JsonPropertyName("interface_guid")]
+    public string InterfaceGuid { get; set; } = string.Empty;
+
+    [JsonPropertyName("dns_dhcp")]
+    public bool DnsDhcp { get; set; } = true;
+
+    [JsonPropertyName("dns_servers")]
+    public List<string> DnsServers { get; set; } = new();
+}
+
+public sealed class ProxyBaselineSnapshot
+{
+    [JsonPropertyName("saved_at")]
+    public string SavedAt { get; set; } = string.Empty;
+
+    [JsonPropertyName("wininet")]
+    public Dictionary<string, WinInetProxyBaseline> WinInet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    [JsonPropertyName("adapters")]
+    public Dictionary<string, AdapterDnsBaseline> Adapters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}

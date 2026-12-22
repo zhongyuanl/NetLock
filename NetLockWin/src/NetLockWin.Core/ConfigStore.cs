@@ -18,6 +18,7 @@ public sealed class ConfigStore
     public string StateDir { get; }
     public string StatusPath { get; }
     public string SnapshotPath { get; }
+    public string ProxyBaselinePath { get; }
     public string SessionPath { get; }
     public string PidPath { get; }
     public string LogPath { get; }
@@ -35,6 +36,7 @@ public sealed class ConfigStore
         StateDir = Path.Combine(RootDir, ".state");
         StatusPath = Path.Combine(StateDir, "status.json");
         SnapshotPath = Path.Combine(StateDir, "snapshot.json");
+        ProxyBaselinePath = Path.Combine(StateDir, "proxy_baseline.json");
         SessionPath = Path.Combine(StateDir, "session.json");
         PidPath = Path.Combine(StateDir, "daemon.pid");
         LogPath = Path.Combine(StateDir, "events.log");
@@ -233,6 +235,30 @@ public sealed class ConfigStore
         {
             // Ignore cleanup failure.
         }
+    }
+
+    public ProxyBaselineSnapshot? LoadProxyBaseline()
+    {
+        try
+        {
+            if (!File.Exists(ProxyBaselinePath))
+            {
+                return null;
+            }
+            var bytes = StripUtf8Bom(ReadAllBytesShared(ProxyBaselinePath));
+            return JsonSerializer.Deserialize<ProxyBaselineSnapshot>(bytes, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void SaveProxyBaseline(ProxyBaselineSnapshot snapshot)
+    {
+        EnsureStateDir();
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions);
+        WriteFileAtomically(ProxyBaselinePath, bytes);
     }
 
     public void AppendLog(string message, string level = "info")
