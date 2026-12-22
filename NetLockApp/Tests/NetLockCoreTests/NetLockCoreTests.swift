@@ -362,6 +362,195 @@ runSuite("USB/Wired F50 Pro trust, fingerprint spoofing, PF pinning, and Plan B 
     expect(!unallowedEval.trusted, "Unallowed wired adapter must fail closed")
 }
 
+runSuite("ProxyRecoveryManager parses services, detects loopback/IPv6/fake-IP, and ignores disabled entries") {
+    let svcOutput = """
+    An asterisk (*) denotes that a network service is disabled.
+    Wi-Fi
+    F50 Pro
+    *Disabled Modem
+    Thunderbolt Bridge
+    """
+    expect(ProxyRecoveryManager.parseNetworkServices(svcOutput) == ["Wi-Fi", "F50 Pro", "Thunderbolt Bridge"], "Should skip asterisk header and disabled services")
+
+    let enabledProxy = ProxyRecoveryManager.parseProxyState("""
+    Enabled: Yes
+    Server: 127.0.0.1
+    Port: 17898
+    Authenticated Proxy Enabled: 0
+    """)
+    expect(enabledProxy.enabled && enabledProxy.server == "127.0.0.1" && enabledProxy.port == 17898, "Should parse enabled proxy")
+    expect(enabledProxy.isLoopbackTarget, "127.0.0.1:17898 must be loopback target")
+
+    let ipv6Proxy = ProxyProtocolState(enabled: true, server: "::1", port: 7897)
+    expect(ipv6Proxy.isLoopbackTarget, "::1:7897 must be loopback target")
+
+    let corpProxy = ProxyProtocolState(enabled: true, server: "10.0.0.10", port: 8080)
+    expect(!corpProxy.isLoopbackTarget, "Corporate proxy must not be treated as loopback")
+
+    let scutilLoopback = """
+    <dictionary> {
+      HTTPEnable : 1
+      HTTPProxy : ::1
+      HTTPPort : 17898
+      HTTPSEnable : 0
+    }
+    """
+    expect(ProxyRecoveryManager.scutilHasEnabledLoopbackProxy(scutilLoopback), "Should detect IPv6 loopback in scutil --proxy")
+    expect(!ProxyRecoveryManager.scutilHasEnabledLoopbackProxy("HTTPEnable : 0\nHTTPProxy : 127.0.0.1\nHTTPPort : 7897\n"), "Disabled proxy must return false")
+    expect(ProxyRecoveryManager.isFakeIpDns("198.18.0.2"), "198.18.0.2 must be recognized as fake-IP DNS")
+    expect(!ProxyRecoveryManager.isFakeIpDns("114.114.114.114"), "114.114.114.114 must not be fake-IP DNS")
+}
+
+runSuite("ProxyRecoveryManager debounces 3 consecutive dead checks, preserves live & non-loopback proxies, and restores healthy DNS baseline") {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("nl_proxy_test_\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let baselineURL = tmpDir.appendingPathComponent("proxy_baseline.json")
+
+    // Save clean baseline: Wi-Fi had static public DNS 114.114.114.114 and corporate HTTP proxy disabled;
+    // F50 Pro had DHCP DNS and corporate SOCKS proxy on 10.20.0.1:1080.
+    let baseline = ProxyBaselineSnapshot(
+        savedAt: "2026-12-22T07:00:00Z",
+        services: [
+            "Wi-Fi": ServiceNetworkBaseline(
+                serviceName: "Wi-Fi",
+                dnsServers: ["114.114.114.114"],
+                http: ProxyProtocolState(enabled: false, server: "", port: 0),
+                https: ProxyProtocolState(enabled: false, server: "", port: 0),
+                socks: ProxyProtocolState(enabled: false, server: "", port: 0)
+            ),
+            "F50 Pro": ServiceNetworkBaseline(
+                serviceName: "F50 Pro",
+                dnsServers: [],
+                http: ProxyProtocolState(enabled: false, server: "", port: 0),
+                https: ProxyProtocolState(enabled: false, server: "", port: 0),
+                socks: ProxyProtocolState(enabled: true, server: "10.20.0.1", port: 1080)
+            ),
+        ]
+    )
+    ProxyRecoveryManager.saveBaseline(baseline, to: baselineURL)
+
+    // Mock state: Wi-Fi has dead 127.0.0.1:17898 HTTP/HTTPS + dead DNS 127.0.0.1;
+    // F50 Pro has LIVE 127.0.0.1:7897 HTTP + corporate 10.20.0.1:1080 SOCKS + healthy DNS 223.5.5.5.
+    var commands: [[String]] = []
+    let mockExec: ProxyRecoveryManager.CommandExec = { _, args in
+        if args == ["-listallnetworkservices"] {
+            return CommandResult(exitCode: 0, stdout: "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nF50 Pro\n", stderr: "")
+        }
+        switch args {
+        case ["-getwebproxy", "Wi-Fi"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 17898\n", stderr: "")
+        case ["-getsecurewebproxy", "Wi-Fi"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 17898\n", stderr: "")
+        case ["-getsocksfirewallproxy", "Wi-Fi"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: No\nServer: 127.0.0.1\nPort: 17898\n", stderr: "")
+        case ["-getdnsservers", "Wi-Fi"]:
+            return CommandResult(exitCode: 0, stdout: "127.0.0.1\n", stderr: "")
+        case ["-getwebproxy", "F50 Pro"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 7897\n", stderr: "")
+        case ["-getsecurewebproxy", "F50 Pro"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: No\nServer: \nPort: 0\n", stderr: "")
+        case ["-getsocksfirewallproxy", "F50 Pro"]:
+            return CommandResult(exitCode: 0, stdout: "Enabled: Yes\nServer: 10.20.0.1\nPort: 1080\n", stderr: "")
+        case ["-getdnsservers", "F50 Pro"]:
+            return CommandResult(exitCode: 0, stdout: "223.5.5.5\n", stderr: "")
+        default:
+            commands.append(args)
+            return CommandResult(exitCode: 0, stdout: "", stderr: "")
+        }
+    }
+    let portAlive: ProxyRecoveryManager.PortAliveCheck = { port in port == 7897 }
+    let dnsAlive: ProxyRecoveryManager.DnsAliveCheck = { false }
+
+    var debouncer: DeadProxyDebouncer? = DeadProxyDebouncer(requiredConsecutiveHits: 3)
+
+    // Hit 1 & 2 must NOT mutate anything
+    let r1 = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: portAlive, dnsAliveCheck: dnsAlive)
+    let r2 = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: portAlive, dnsAliveCheck: dnsAlive)
+    expect(!r1.didChangeAnything && !r2.didChangeAnything && commands.isEmpty, "Debounce hits 1 and 2 must not change system settings")
+
+    // If port comes back alive before hit 3, counter resets
+    let rAlive = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: { _ in true }, dnsAliveCheck: { true })
+    expect(!rAlive.didChangeAnything && (debouncer?.pendingCount ?? 0) == 0, "Recovery must reset debouncer")
+
+    // 3 consecutive dead hits trigger cleanup
+    _ = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: portAlive, dnsAliveCheck: dnsAlive)
+    _ = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: portAlive, dnsAliveCheck: dnsAlive)
+    let r3 = ProxyRecoveryManager.reconcile(baselineURL: baselineURL, vpnActive: false, debouncer: &debouncer, commandRunner: mockExec, portAliveCheck: portAlive, dnsAliveCheck: dnsAlive)
+    expect(r3.didChangeAnything, "3rd consecutive dead hit must trigger cleanup")
+    expect(commands.contains(["-setwebproxystate", "Wi-Fi", "off"]), "Must disable dead Wi-Fi HTTP proxy state only")
+    expect(commands.contains(["-setsecurewebproxystate", "Wi-Fi", "off"]), "Must disable dead Wi-Fi HTTPS proxy state only")
+    expect(commands.contains(["-setdnsservers", "Wi-Fi", "114.114.114.114"]), "Must restore healthy pre-VPN DNS baseline instead of wiping to Empty")
+    expect(!commands.contains(where: { $0.contains("F50 Pro") }), "Must NOT touch live 7897 proxy, corporate SOCKS proxy, or healthy 223.5.5.5 DNS on F50 Pro")
+}
+
+runSuite("SnapshotManager refuses to restore dead loopback/fake-IP DNS and ProxyRecoveryManager restores clean baseline corporate proxy") {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("nl_snap_dead_dns_\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let snapURL = tmpDir.appendingPathComponent("snapshot.json")
+    _ = SnapshotManager.saveIfNeeded(
+        snapshotURL: snapURL,
+        wifiIface: "en0",
+        serviceName: "Wi-Fi",
+        dnsProvider: { _ in ["198.18.0.2"] },
+        ipv6Provider: { _ in "Automatic" }
+    )
+    var cmds: [[String]] = []
+    SnapshotManager.restore(
+        snapshotURL: snapURL,
+        commandRunner: { exe, args in
+            cmds.append([exe] + args)
+            return CommandResult(exitCode: 0, stdout: "", stderr: "")
+        },
+        dnsAliveCheck: { false }
+    )
+    expect(cmds.contains(["/usr/sbin/networksetup", "-setdnsservers", "Wi-Fi", "Empty"]), "Dead fake-IP DNS in snapshot must fall back to Empty")
+    expect(cmds.contains(["/usr/sbin/networksetup", "-setv6automatic", "Wi-Fi"]), "IPv6 Automatic must still be restored")
+
+    // Test immediate cleanup + baseline corporate proxy restoration
+    let baseURL = tmpDir.appendingPathComponent("proxy_baseline.json")
+    ProxyRecoveryManager.saveBaseline(
+        ProxyBaselineSnapshot(services: [
+            "Wi-Fi": ServiceNetworkBaseline(
+                serviceName: "Wi-Fi",
+                dnsServers: [],
+                http: ProxyProtocolState(enabled: true, server: "10.0.0.5", port: 8080)
+            )
+        ]),
+        to: baseURL
+    )
+    var rCmds: [[String]] = []
+    let r = ProxyRecoveryManager.reconcileImmediate(
+        baselineURL: baseURL,
+        vpnActive: false,
+        restoreBaselineProxies: true,
+        commandRunner: { _, args in
+            if args == ["-listallnetworkservices"] {
+                return CommandResult(exitCode: 0, stdout: "Wi-Fi\n", stderr: "")
+            }
+            if args == ["-getwebproxy", "Wi-Fi"] {
+                return CommandResult(exitCode: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 17898\n", stderr: "")
+            }
+            if args == ["-getsecurewebproxy", "Wi-Fi"] || args == ["-getsocksfirewallproxy", "Wi-Fi"] {
+                return CommandResult(exitCode: 0, stdout: "Enabled: No\nServer: \nPort: 0\n", stderr: "")
+            }
+            if args == ["-getdnsservers", "Wi-Fi"] {
+                return CommandResult(exitCode: 0, stdout: "198.18.0.2\n", stderr: "")
+            }
+            rCmds.append(args)
+            return CommandResult(exitCode: 0, stdout: "", stderr: "")
+        },
+        portAliveCheck: { _ in false },
+        dnsAliveCheck: { false }
+    )
+    expect(r.disabledProxies.count == 1, "Should disable dead 17898 loopback proxy immediately")
+    expect(rCmds.contains(["-setdnsservers", "Wi-Fi", "Empty"]), "Should restore fake-IP DNS to Empty when baseline is empty")
+    expect(rCmds.contains(["-setwebproxy", "Wi-Fi", "10.0.0.5", "8080"]), "Should restore non-loopback baseline corporate proxy endpoint")
+    expect(rCmds.contains(["-setwebproxystate", "Wi-Fi", "on"]), "Should re-enable non-loopback baseline corporate proxy")
+}
+
 if failCount > 0 {
     exit(1)
 }

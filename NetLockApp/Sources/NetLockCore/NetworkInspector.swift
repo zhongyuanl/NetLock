@@ -875,51 +875,15 @@ public enum NetworkInspector {
     }
 
     private static func clearStaleLoopbackSystemProxy(serviceName: String) {
-        let proxyRes = CommandRunner.run("/usr/sbin/scutil", arguments: ["--proxy"], timeout: 1.5)
-        guard proxyRes.exitCode == 0 else { return }
-        let out = proxyRes.stdout
-        let hasLoopback = out.contains("127.0.0.1") || out.contains("localhost")
-        guard hasLoopback else { return }
-        if out.contains("HTTPEnable : 1") {
-            _ = CommandRunner.run("/usr/sbin/networksetup", arguments: ["-setwebproxystate", serviceName, "off"], timeout: 2.0)
-        }
-        if out.contains("HTTPSEnable : 1") {
-            _ = CommandRunner.run("/usr/sbin/networksetup", arguments: ["-setsecurewebproxystate", serviceName, "off"], timeout: 2.0)
-        }
-        if out.contains("SOCKSEnable : 1") {
-            _ = CommandRunner.run("/usr/sbin/networksetup", arguments: ["-setsocksfirewallproxystate", serviceName, "off"], timeout: 2.0)
-        }
+        _ = serviceName
+        _ = ProxyRecoveryManager.reconcileImmediate(
+            vpnActive: false,
+            restoreBaselineProxies: false
+        )
     }
 
     private static func isLocalPortOpen(_ port: UInt16) -> Bool {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
-
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-
-        let flags = fcntl(fd, F_GETFL, 0)
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-
-        let res = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if res == 0 { return true }
-        if errno != EINPROGRESS { return false }
-
-        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        let pr = Darwin.poll(&pfd, 1, 150)
-        guard pr > 0 else { return false }
-        var err: Int32 = 0
-        var len = socklen_t(MemoryLayout<Int32>.size)
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
-        return err == 0
+        ProxyRecoveryManager.isLoopbackTcpConnectable(port: port)
     }
 
     private static func firstMatch(in text: String, pattern: String) -> String? {

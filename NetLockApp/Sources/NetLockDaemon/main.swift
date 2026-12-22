@@ -26,6 +26,10 @@ private final class DaemonController: @unchecked Sendable {
     private var wakeGuardEnabled = true
     private var lastTrustedSsid: String? = nil
     private var lastAppliedTrustedPhys: [String] = []
+    private var deadProxyDebouncer: DeadProxyDebouncer? = DeadProxyDebouncer(requiredConsecutiveHits: 3)
+    private var lastProxyHealCheckUptime: TimeInterval = 0
+    private var lastFullProxyScanUptime: TimeInterval = 0
+    private var lastBaselineCaptureUptime: TimeInterval = 0
 
     init(store: ConfigStore, testDuration: TimeInterval?) {
         self.store = store
@@ -107,6 +111,19 @@ private final class DaemonController: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: store.snapshotURL.path) {
                 SnapshotManager.restore(snapshotURL: store.snapshotURL)
             }
+            let initVpn = NetworkInspector.getVpnState(
+                watchPorts: cfg.watchProxyPorts,
+                expectedIfaces: cfg.expectedVpnIfaces,
+                detectMode: cfg.vpnDetectMode
+            )
+            let exitReport = ProxyRecoveryManager.reconcileImmediate(
+                baselineURL: store.proxyBaselineURL,
+                vpnActive: initVpn.active,
+                restoreBaselineProxies: !initVpn.active
+            )
+            for msg in exitReport.messages {
+                store.appendLog(msg)
+            }
         }
 
         let monitor = NativeEventMonitor { [weak self] ev in
@@ -128,6 +145,14 @@ private final class DaemonController: @unchecked Sendable {
             store.appendLog(ok ? msg : "PF 还原异常: \(msg)")
             if FileManager.default.fileExists(atPath: store.snapshotURL.path) {
                 SnapshotManager.restore(snapshotURL: store.snapshotURL)
+            }
+            let deferReport = ProxyRecoveryManager.reconcileImmediate(
+                baselineURL: store.proxyBaselineURL,
+                vpnActive: false,
+                restoreBaselineProxies: true
+            )
+            for msg in deferReport.messages {
+                store.appendLog(msg)
             }
             savePersistedSession(false)
             let nowStr = Self.nowString()
@@ -193,6 +218,18 @@ private final class DaemonController: @unchecked Sendable {
                     if !finalVpn.active {
                         sessionArmed = false
                         savePersistedSession(false)
+                        let cleanReport = ProxyRecoveryManager.reconcileImmediate(
+                            baselineURL: store.proxyBaselineURL,
+                            vpnActive: false,
+                            restoreBaselineProxies: false
+                        )
+                        deadProxyDebouncer?.reset()
+                        for msg in cleanReport.messages {
+                            store.appendLog(msg)
+                        }
+                        if cleanReport.didChangeAnything {
+                            lastBaselineCaptureUptime = 0
+                        }
                         store.appendLog("已确认 VPN/代理完全退出，自动解除本轮锁定并恢复正常上网")
                     } else {
                         store.appendLog("请求退出 VPN 后仍检测到隧道在线 (\(finalVpn.summary))，保持拦截防泄漏", level: "warn")
@@ -244,6 +281,16 @@ private final class DaemonController: @unchecked Sendable {
                         if FileManager.default.fileExists(atPath: store.snapshotURL.path) {
                             SnapshotManager.restore(snapshotURL: store.snapshotURL)
                         }
+                        let restoreReport = ProxyRecoveryManager.reconcileImmediate(
+                            baselineURL: store.proxyBaselineURL,
+                            vpnActive: vpnOff.active,
+                            restoreBaselineProxies: !vpnOff.active
+                        )
+                        deadProxyDebouncer?.reset()
+                        for msg in restoreReport.messages {
+                            store.appendLog(msg)
+                        }
+                        lastBaselineCaptureUptime = 0
                         sessionArmed = false
                         savePersistedSession(false)
                         currentPfMode = .off
@@ -252,6 +299,8 @@ private final class DaemonController: @unchecked Sendable {
                         try? FileManager.default.removeItem(at: store.reconnectFlagURL)
                         store.appendLog("已关闭保护并无损还原电脑默认网络（守护继续在后台免密待命）")
                     }
+
+                    runPassiveProxyHealingIfDue(cfg: cfg, vpnActive: vpnOff.active, nowMono: ProcessInfo.processInfo.systemUptime)
 
                     store.writeStatus(
                         RuntimeStatus(
@@ -416,8 +465,12 @@ private final class DaemonController: @unchecked Sendable {
                     store.appendLog("检测到 VPN 启动 (\(vpn.summary))，已自动开启防跳网保护！")
                 } else if !sessionArmed && prevArmed {
                     savePersistedSession(false)
+                    lastProxyHealCheckUptime = 0
+                    lastFullProxyScanUptime = 0
                     store.appendLog("检测到 VPN 已关闭，自动解除护航并恢复正常上网 (STANDBY)")
                 }
+
+                runPassiveProxyHealingIfDue(cfg: cfg, vpnActive: vpn.active, nowMono: nowMono)
 
                 let activeVpns = Array(Set(vpn.routedTuns + cfg.expectedVpnIfaces)).sorted()
                 let trustedPhys = trust.trusted ? [trust.activeInterface ?? wifiIface] : [wifiIface]
@@ -515,6 +568,43 @@ private final class DaemonController: @unchecked Sendable {
         }
 
         return 0
+    }
+
+    private func runPassiveProxyHealingIfDue(cfg: GuardConfig, vpnActive: Bool, nowMono: TimeInterval) {
+        // Save a healthy pre-VPN baseline snapshot periodically whenever no VPN/proxy is active
+        // and NetLock itself is not overriding DNS via lock_dns / DNS preset.
+        let netlockOwnsDns = cfg.guardEnabled && (cfg.lockDns || cfg.dnsMode != "follow_vpn")
+        if !vpnActive && !netlockOwnsDns && (lastBaselineCaptureUptime == 0 || (nowMono - lastBaselineCaptureUptime) >= 60.0) {
+            lastBaselineCaptureUptime = nowMono
+            _ = ProxyRecoveryManager.captureHealthyBaseline(baselineURL: store.proxyBaselineURL)
+        }
+
+        // Check dead loopback proxies / DNS every 5s (3 consecutive hits ≈ 10-15s debounce)
+        guard (nowMono - lastProxyHealCheckUptime) >= 5.0 else { return }
+        lastProxyHealCheckUptime = nowMono
+
+        let fastLoopbackHint = ProxyRecoveryManager.scutilHasEnabledLoopbackProxyLive()
+        let fullScanDue = (nowMono - lastFullProxyScanUptime) >= 30.0
+        let hasPendingHits = (deadProxyDebouncer?.pendingCount ?? 0) > 0
+        guard fastLoopbackHint || fullScanDue || hasPendingHits else {
+            return
+        }
+        if fullScanDue {
+            lastFullProxyScanUptime = nowMono
+        }
+
+        let report = ProxyRecoveryManager.reconcile(
+            baselineURL: store.proxyBaselineURL,
+            vpnActive: vpnActive,
+            debouncer: &deadProxyDebouncer,
+            restoreBaselineProxies: false
+        )
+        for msg in report.messages {
+            store.appendLog(msg)
+        }
+        if report.didChangeAnything && !vpnActive && !netlockOwnsDns {
+            lastBaselineCaptureUptime = 0
+        }
     }
 
     private static func classifyReconnectResult(_ res: CommandResult) -> String {
@@ -650,6 +740,14 @@ private func runRestore(store: ConfigStore) -> Int32 {
     let (ok, msg) = PfAnchorManager.restoreDefault()
     store.appendLog(msg)
     SnapshotManager.restore(snapshotURL: store.snapshotURL)
+    let restoreReport = ProxyRecoveryManager.reconcileImmediate(
+        baselineURL: store.proxyBaselineURL,
+        vpnActive: false,
+        restoreBaselineProxies: true
+    )
+    for line in restoreReport.messages {
+        store.appendLog(line)
+    }
     let fmt = DateFormatter()
     fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
     store.writeStatus(RuntimeStatus(running: false, daemonVersion: RuntimeStatus.currentDaemonVersion, pfMode: "OFF", updatedAt: fmt.string(from: Date())))

@@ -354,7 +354,7 @@ public struct VpnState: Sendable, Equatable {
 }
 
 public struct RuntimeStatus: Codable, Equatable, Sendable {
-    public static let currentDaemonVersion = "1.4.4"
+    public static let currentDaemonVersion = "1.4.5"
 
     public var running: Bool
     public var daemonVersion: String?

@@ -11,6 +11,7 @@ public final class ConfigStore: @unchecked Sendable {
     public let stateDir: URL
     public let statusURL: URL
     public let snapshotURL: URL
+    public let proxyBaselineURL: URL
     public let sessionURL: URL
     public let pidURL: URL
     public let logURL: URL
@@ -28,6 +29,7 @@ public final class ConfigStore: @unchecked Sendable {
         self.stateDir = resolved.appendingPathComponent(".state", isDirectory: true)
         self.statusURL = stateDir.appendingPathComponent("status.json")
         self.snapshotURL = stateDir.appendingPathComponent("snapshot.json")
+        self.proxyBaselineURL = stateDir.appendingPathComponent("proxy_baseline.json")
         self.sessionURL = stateDir.appendingPathComponent("session.json")
         self.pidURL = stateDir.appendingPathComponent("daemon.pid")
         self.logURL = stateDir.appendingPathComponent("events.log")

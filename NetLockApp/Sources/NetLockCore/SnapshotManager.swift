@@ -66,10 +66,20 @@ public enum SnapshotManager {
         snapshotURL: URL,
         commandRunner: (String, [String]) -> CommandResult = { exe, args in
             CommandRunner.run(exe, arguments: args)
-        }
+        },
+        dnsAliveCheck: () -> Bool = ProxyRecoveryManager.isDns53Listening
     ) -> NetworkSnapshot? {
         guard let snap = load(snapshotURL: snapshotURL) else { return nil }
-        let dnsArgs = snap.dnsServers.isEmpty ? ["Empty"] : snap.dnsServers
+        let unsafeDns = snap.dnsServers.contains {
+            ProxyRecoveryManager.isLoopbackHost($0) || ProxyRecoveryManager.isFakeIpDns($0)
+        }
+        let dnsToRestore: [String]
+        if unsafeDns && !dnsAliveCheck() {
+            dnsToRestore = []
+        } else {
+            dnsToRestore = snap.dnsServers
+        }
+        let dnsArgs = dnsToRestore.isEmpty ? ["Empty"] : dnsToRestore
         _ = commandRunner("/usr/sbin/networksetup", ["-setdnsservers", snap.serviceName] + dnsArgs)
 
         let mode = snap.ipv6Mode.trimmingCharacters(in: .whitespacesAndNewlines)
