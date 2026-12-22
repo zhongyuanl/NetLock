@@ -640,7 +640,7 @@ public struct MainWindowView: View {
                     .padding(.vertical, 10)
                     Divider()
                     HStack {
-                        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.20"
+                        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.21"
                         VStack(alignment: .leading, spacing: 2) {
                             Text("当前版本")
                                 .font(.system(size: 13, weight: .semibold))

@@ -68,7 +68,7 @@ Traditional VPN kill switches only watch whether a virtual tunnel (`utun` / `Win
 Download the latest installers from [**GitHub Releases**](https://github.com/zhongyuanl/NetLock/releases):
 
 ### macOS (macOS 14.0+ / Apple Silicon & Intel)
-1. Download `NetLock-v0.3.20.dmg` and drag **NetLock** into `/Applications`.
+1. Download `NetLock-v0.3.21.dmg` and drag **NetLock** into `/Applications`.
 2. Because the app is open-source and not Apple-notarized yet, clear the quarantine attribute before first launch:
    ```bash
    xattr -cr /Applications/NetLock.app

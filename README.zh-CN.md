@@ -69,7 +69,7 @@
 请前往 [**GitHub Releases**](https://github.com/zhongyuanl/NetLock/releases) 下载对应系统的安装包：
 
 ### macOS（macOS 14.0+，支持 Apple Silicon 与 Intel）
-1. 下载 `NetLock-v0.3.20.dmg`，打开并将 **NetLock** 拖入 `Applications（应用程序）` 文件夹。
+1. 下载 `NetLock-v0.3.21.dmg`，打开并将 **NetLock** 拖入 `Applications（应用程序）` 文件夹。
 2. 因开源版本暂未购买 Apple 开发者公证，首次打开前请在终端执行一次解除隔离属性命令：
    ```bash
    xattr -cr /Applications/NetLock.app
