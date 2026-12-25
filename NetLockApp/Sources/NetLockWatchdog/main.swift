@@ -1,4 +1,5 @@
 // [Decision: D-NET-01 | Pitfall: P-NET-02]
+// [Decision: D-NET-01 | Pitfall: P-NET-06]
 
 import AppKit
 import Foundation
@@ -10,9 +11,11 @@ private final class WatchdogRunner {
     private var lastAlertTime: Date = .distantPast
     private var lastVpnActive: Bool = false
     private var isShowingAlert: Bool = false
+    private var unprotectedDebouncer: ConsecutiveConditionDebouncer
 
-    init(store: ConfigStore) {
+    init(store: ConfigStore, requiredConsecutiveHits: Int = 3) {
         self.store = store
+        self.unprotectedDebouncer = ConsecutiveConditionDebouncer(requiredConsecutiveHits: requiredConsecutiveHits)
     }
 
     private static func loadNetLockIcon() -> NSImage? {
@@ -44,17 +47,22 @@ private final class WatchdogRunner {
         if !vpn.active {
             // Reset edge trigger as soon as VPN exits so next VPN launch alerts immediately
             lastVpnActive = false
+            unprotectedDebouncer.reset()
             return
         }
 
-        let appRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.netlock.app").isEmpty
+        let appRunning = NetworkInspector.isNetLockAppRunning()
+            || !NSRunningApplication.runningApplications(withBundleIdentifier: "com.netlock.app").isEmpty
         let status = store.loadStatus()
         let guardActive = (status?.running ?? false) && (status?.pfMode != "OFF") && cfg.guardEnabled
 
         if appRunning && guardActive {
             lastVpnActive = true
+            unprotectedDebouncer.reset()
             return
         }
+
+        guard unprotectedDebouncer.record(true) else { return }
 
         let now = Date()
         let isNewVpnEdge = !lastVpnActive
@@ -62,10 +70,15 @@ private final class WatchdogRunner {
         guard isNewVpnEdge || now.timeIntervalSince(lastAlertTime) > 35 else { return }
         lastAlertTime = now
 
+        let daemonLocked = (status?.running ?? false) && (status?.pfMode == PfMode.lockdown.rawValue)
         let reasonLog = !appRunning
             ? "未运行 NetLock 时启动了 VPN (\(vpn.summary))"
             : "保护关闭时启动了 VPN (\(vpn.summary))"
-        store.appendLog("防裸奔看门狗拦截：\(reasonLog)，后台已同步硬件断网防泄漏", level: "warn")
+        if daemonLocked {
+            store.appendLog("防裸奔看门狗拦截：\(reasonLog)，后台已同步硬件断网防泄漏", level: "warn")
+        } else {
+            store.appendLog("防裸奔看门狗提醒：\(reasonLog)", level: "warn")
+        }
 
         isShowingAlert = true
         defer { isShowingAlert = false }
@@ -74,12 +87,21 @@ private final class WatchdogRunner {
         if let appIcon = Self.loadNetLockIcon() {
             alert.icon = appIcon
         }
-        alert.messageText = !appRunning
-            ? "已切断联网：请先打开 NetLock 再使用 VPN"
-            : "已切断联网：请先开启 NetLock 防跳网保护"
-        alert.informativeText = !appRunning
-            ? "检测到 VPN 已启动，但 NetLock 当前尚未运行。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请打开 NetLock 接管保护，或关闭当前 VPN 恢复普通上网。"
-            : "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请立即开启保护，或关闭当前 VPN 恢复普通上网。"
+        if daemonLocked {
+            alert.messageText = !appRunning
+                ? "已切断联网：请先打开 NetLock 再使用 VPN"
+                : "已切断联网：请先开启 NetLock 防跳网保护"
+            alert.informativeText = !appRunning
+                ? "检测到 VPN 已启动，但 NetLock 当前尚未运行。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请打开 NetLock 接管保护，或关闭当前 VPN 恢复普通上网。"
+                : "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请立即开启保护，或关闭当前 VPN 恢复普通上网。"
+        } else {
+            alert.messageText = !appRunning
+                ? "安全提醒：请先打开 NetLock 再使用 VPN"
+                : "安全提醒：请先开启 NetLock 防跳网保护"
+            alert.informativeText = !appRunning
+                ? "检测到 VPN 已启动，但 NetLock 当前尚未运行。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，请打开 NetLock 开启保护，或关闭当前 VPN 恢复普通上网。"
+                : "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，请开启保护，或关闭当前 VPN 恢复普通上网。"
+        }
         alert.alertStyle = .warning
         alert.addButton(withTitle: "打开 NetLock 开启保护")
         alert.addButton(withTitle: "关闭当前 VPN 并恢复上网")
@@ -99,10 +121,12 @@ private final class WatchdogRunner {
             if FileManager.default.fileExists(atPath: appURL.path) {
                 NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
             }
+            unprotectedDebouncer.reset()
         } else if response == .alertSecondButtonReturn {
             _ = NetworkInspector.terminateActiveVpnAndProxies(watchPorts: cfg.watchProxyPorts)
             store.sendQuitVpnSignal()
             lastVpnActive = false
+            unprotectedDebouncer.reset()
         }
     }
 }
@@ -118,7 +142,10 @@ app.setActivationPolicy(.accessory)
 print("NetLockWatchdog \(RuntimeStatus.currentDaemonVersion) started (pid=\(ProcessInfo.processInfo.processIdentifier))")
 fflush(stdout)
 
-private let runner = WatchdogRunner(store: ConfigStore(rootDir: rootOverride))
+private let runner = WatchdogRunner(
+    store: ConfigStore(rootDir: rootOverride),
+    requiredConsecutiveHits: args.contains("--once") ? 1 : 3
+)
 if args.contains("--once") {
     runner.checkOnce()
     exit(0)

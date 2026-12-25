@@ -551,6 +551,28 @@ runSuite("SnapshotManager refuses to restore dead loopback/fake-IP DNS and Proxy
     expect(rCmds.contains(["-setwebproxystate", "Wi-Fi", "on"]), "Should re-enable non-loopback baseline corporate proxy")
 }
 
+runSuite("libproc path matcher, kernel lookup, and ConsecutiveConditionDebouncer prevent watchdog false positives") {
+    expect(NetworkInspector.isExecutablePathMatchingNetLockApp("/Applications/NetLock.app/Contents/MacOS/NetLockApp"), "Standard bundle path should match")
+    expect(NetworkInspector.isExecutablePathMatchingNetLockApp("/tmp/build/NetLockApp"), "Dev build path should match")
+    expect(!NetworkInspector.isExecutablePathMatchingNetLockApp("/Library/PrivilegedHelperTools/com.netlock.daemon"), "Daemon path must not match")
+    expect(!NetworkInspector.isExecutablePathMatchingNetLockApp("/Library/PrivilegedHelperTools/com.netlock.watchdog"), "Watchdog path must not match")
+    expect(!NetworkInspector.isExecutablePathMatchingNetLockApp("/Applications/NetLock.app/Contents/MacOS/NetLockAppHelper"), "Helper suffix must not match")
+
+    let selfPid = ProcessInfo.processInfo.processIdentifier
+    let foundSelf = NetworkInspector.findRunningProcessPids { $0.hasSuffix("/NetLockCoreTests") }
+    expect(foundSelf.contains(selfPid), "libproc lookup must find current NetLockCoreTests pid=\(selfPid), got \(foundSelf)")
+
+    var debouncer = ConsecutiveConditionDebouncer(requiredConsecutiveHits: 3)
+    expect(!debouncer.record(true) && debouncer.consecutiveHits == 1, "Hit 1 should not trigger")
+    expect(!debouncer.record(true) && debouncer.consecutiveHits == 2, "Hit 2 should not trigger")
+    expect(!debouncer.record(false) && debouncer.consecutiveHits == 0, "False must immediately reset count")
+    expect(!debouncer.record(true) && debouncer.consecutiveHits == 1, "Re-hit 1 after reset should not trigger")
+    expect(!debouncer.record(true) && debouncer.consecutiveHits == 2, "Re-hit 2 after reset should not trigger")
+    expect(debouncer.record(true) && debouncer.consecutiveHits == 3, "Hit 3 must trigger")
+    debouncer.reset()
+    expect(debouncer.consecutiveHits == 0, "reset() must clear count")
+}
+
 if failCount > 0 {
     exit(1)
 }

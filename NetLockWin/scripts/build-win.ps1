@@ -4,7 +4,7 @@
     Shares all managed .NET 8 Desktop runtime assemblies across Setup, App, and Service (~75 MB instead of ~260 MB) with zero prerequisites.
 #>
 param(
-    [string]$Version = "0.3.21",
+    [string]$Version = "0.3.22",
     [string[]]$Runtimes = @("win-x64", "win-arm64"),
     [string]$OutDistDir = ""
 )

@@ -3,8 +3,8 @@ namespace NetLockWin.Core;
 public static class NetLockConstants
 {
     public const string BrandName = "NetLock";
-    public const string AppVersion = "0.3.21";
-    public const string ServiceVersion = "1.4.5";
+    public const string AppVersion = "0.3.22";
+    public const string ServiceVersion = "1.4.6";
     public const string ServiceName = "NetLockService";
     public const string ServiceDisplayName = "NetLock Guard Service";
     public const string StartupRegistryValueName = "NetLock";

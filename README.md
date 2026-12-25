@@ -68,7 +68,7 @@ Traditional VPN kill switches only watch whether a virtual tunnel (`utun` / `Win
 Download the latest installers from [**GitHub Releases**](https://github.com/zhongyuanl/NetLock/releases):
 
 ### macOS (macOS 14.0+ / Apple Silicon & Intel)
-1. Download `NetLock-v0.3.21.dmg` and drag **NetLock** into `/Applications`.
+1. Download `NetLock-v0.3.22.dmg` and drag **NetLock** into `/Applications`.
 2. Because the app is open-source and not Apple-notarized yet, clear the quarantine attribute before first launch:
    ```bash
    xattr -cr /Applications/NetLock.app
@@ -76,7 +76,7 @@ Download the latest installers from [**GitHub Releases**](https://github.com/zho
 3. Launch **NetLock**, mark your trusted Wi-Fi(s) as **Allowed**, and authorize the background helper once when prompted.
 
 ### Windows (Windows 10 / 11 — x64 & ARM64)
-1. Download `NetLock-Setup-v0.3.21-x64.exe` (Intel/AMD) or `NetLock-Setup-v0.3.21-arm64.exe` (ARM64).
+1. Download `NetLock-Setup-v0.3.22-x64.exe` (Intel/AMD) or `NetLock-Setup-v0.3.22-arm64.exe` (ARM64).
 2. Double-click the self-contained installer (no separate .NET runtime required) and approve the UAC prompt to install the WFP background service (`NetLockService`).
 3. Launch **NetLock**, mark your trusted Wi-Fi(s) as **Allowed**, and toggle protection ON.
 
@@ -117,7 +117,7 @@ Requirements: Windows 10/11, [.NET 8 SDK](https://dotnet.microsoft.com/download/
 dotnet test NetLockWin\tests\NetLockWin.Core.Tests\NetLockWin.Core.Tests.csproj -c Release
 
 # Build self-contained x64 & ARM64 single-file installers
-powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.21
+powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.22
 ```
 
 ---

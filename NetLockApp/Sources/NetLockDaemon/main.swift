@@ -1,5 +1,6 @@
 // [Decision: D-NET-01 | Pitfall: P-NET-02]
 // [Decision: D-NET-01 | Pitfall: P-MAC-01]
+// [Decision: D-NET-01 | Pitfall: P-NET-06]
 
 import Foundation
 import NetLockCore
@@ -27,6 +28,7 @@ private final class DaemonController: @unchecked Sendable {
     private var lastTrustedSsid: String? = nil
     private var lastAppliedTrustedPhys: [String] = []
     private var deadProxyDebouncer: DeadProxyDebouncer? = DeadProxyDebouncer(requiredConsecutiveHits: 3)
+    private var appMissingDebouncer = ConsecutiveConditionDebouncer(requiredConsecutiveHits: 3)
     private var lastProxyHealCheckUptime: TimeInterval = 0
     private var lastFullProxyScanUptime: TimeInterval = 0
     private var lastBaselineCaptureUptime: TimeInterval = 0
@@ -236,8 +238,9 @@ private final class DaemonController: @unchecked Sendable {
                     }
                 }
 
-                let appRunning = NetworkInspector.isNetLockAppRunning()
-                let unprotectedMode = !cfg.guardEnabled || !appRunning
+                let appRunningNow = NetworkInspector.isNetLockAppRunning()
+                let appConfirmedMissing = appMissingDebouncer.record(!appRunningNow)
+                let unprotectedMode = !cfg.guardEnabled || appConfirmedMissing
 
                 if restoreRequested || !cfg.guardEnabled {
                     if !restoreRequested && FileManager.default.fileExists(atPath: store.reconnectFlagURL.path) {

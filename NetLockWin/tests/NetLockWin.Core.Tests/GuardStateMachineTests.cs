@@ -302,4 +302,22 @@ public sealed class GuardStateMachineTests
             cfg);
         Assert.False(spoofedEval.Trusted);
     }
+
+    [Fact]
+    public void ConsecutiveConditionDebouncer_TracksResetAndThreshold()
+    {
+        var debouncer = new ConsecutiveConditionDebouncer(requiredConsecutiveHits: 3);
+        Assert.False(debouncer.Record(true));
+        Assert.Equal(1, debouncer.ConsecutiveHits);
+        Assert.False(debouncer.Record(true));
+        Assert.Equal(2, debouncer.ConsecutiveHits);
+        Assert.False(debouncer.Record(false));
+        Assert.Equal(0, debouncer.ConsecutiveHits);
+        Assert.False(debouncer.Record(true));
+        Assert.False(debouncer.Record(true));
+        Assert.True(debouncer.Record(true));
+        Assert.Equal(3, debouncer.ConsecutiveHits);
+        debouncer.Reset();
+        Assert.Equal(0, debouncer.ConsecutiveHits);
+    }
 }

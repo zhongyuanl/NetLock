@@ -31,6 +31,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private ProtectionUiState _previousUiState = ProtectionUiState.Off;
     private bool _didAlertLockdown;
     private bool _lastWatchdogVpnEdge;
+    private readonly ConsecutiveConditionDebouncer _watchdogDebouncer = new(requiredConsecutiveHits: 3);
     private DateTime _lastWatchdogAlertAt = DateTime.MinValue;
     private DateTime _manualSwitchGraceUntil = DateTime.MinValue;
     private List<string> _cachedProfiles = new();
@@ -838,32 +839,48 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (!_vpnState.Active)
         {
             _lastWatchdogVpnEdge = false;
+            _watchdogDebouncer.Reset();
             return;
         }
         if (_config.GuardEnabled)
         {
             _lastWatchdogVpnEdge = true;
+            _watchdogDebouncer.Reset();
             return;
         }
+
+        if (!_watchdogDebouncer.Record(true)) return;
 
         bool isNewEdge = !_lastWatchdogVpnEdge;
         _lastWatchdogVpnEdge = true;
         if (!isNewEdge && (DateTime.UtcNow - _lastWatchdogAlertAt).TotalSeconds < 35) return;
         _lastWatchdogAlertAt = DateTime.UtcNow;
 
+        bool serviceLocked = _status.Running
+            && string.Equals(_status.PfMode, "LOCKDOWN", StringComparison.OrdinalIgnoreCase);
+
+        string title = serviceLocked
+            ? "已切断联网：请先开启 NetLock 防跳网保护"
+            : "安全提醒：请先开启 NetLock 防跳网保护";
+        string body = serviceLocked
+            ? "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请立即开启保护，或关闭当前 VPN 恢复普通上网。"
+            : "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，请开启保护，或关闭当前 VPN 恢复普通上网。";
+
         WatchdogAlertRequested?.Invoke(
-            "已切断联网：请先开启 NetLock 防跳网保护",
-            "检测到 VPN 已启动，但 NetLock 防跳网保护当前处于关闭状态。\n\n为防止 VPN 流量误入未允许网络（如公司网、校园网或公共 Wi-Fi）导致泄漏，系统已第一时间切断全部外网连接。请立即开启保护，或关闭当前 VPN 恢复普通上网。",
+            title,
+            body,
             () =>
             {
                 _config.GuardEnabled = true;
                 _store.SaveConfig(_config);
+                _watchdogDebouncer.Reset();
                 RefreshStatusQuickly();
             },
             () =>
             {
                 _store.SendQuitVpnSignal();
                 _lastWatchdogVpnEdge = false;
+                _watchdogDebouncer.Reset();
                 RefreshStatusQuickly();
             });
     }

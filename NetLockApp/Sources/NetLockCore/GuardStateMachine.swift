@@ -1,5 +1,6 @@
 // [Decision: D-NET-01 | Pitfall: P-MAC-01]
 // [Decision: D-NET-01 | Pitfall: P-NET-02]
+// [Decision: D-NET-01 | Pitfall: P-NET-06]
 
 import Foundation
 
@@ -32,6 +33,29 @@ public struct GuardStepEvaluation: Equatable, Sendable {
     public let sessionArmed: Bool
     public let desiredMode: PfMode
     public let shouldPreLockFirst: Bool
+}
+
+public struct ConsecutiveConditionDebouncer: Sendable, Equatable {
+    public let requiredConsecutiveHits: Int
+    public private(set) var consecutiveHits: Int = 0
+
+    public init(requiredConsecutiveHits: Int = 3) {
+        self.requiredConsecutiveHits = max(1, requiredConsecutiveHits)
+    }
+
+    public mutating func record(_ conditionMet: Bool) -> Bool {
+        if conditionMet {
+            consecutiveHits += 1
+            return consecutiveHits >= requiredConsecutiveHits
+        } else {
+            consecutiveHits = 0
+            return false
+        }
+    }
+
+    public mutating func reset() {
+        consecutiveHits = 0
+    }
 }
 
 public enum GuardStateMachine {

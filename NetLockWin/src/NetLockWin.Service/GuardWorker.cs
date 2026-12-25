@@ -27,6 +27,7 @@ public sealed class GuardWorker : BackgroundService
     private string _serviceName = "WLAN";
     private string? _lastTrustedSsid;
     private readonly DeadProxyDebouncer _deadProxyDebouncer = new(requiredConsecutiveHits: 3);
+    private readonly ConsecutiveConditionDebouncer _appMissingDebouncer = new(requiredConsecutiveHits: 3);
     private long _lastProbeTicks;
     private long _lastDhcpProbeTicks;
     private long _lastAutoReconnectTicks;
@@ -188,7 +189,8 @@ public sealed class GuardWorker : BackgroundService
                 }
 
                 bool appRunning = IsNetLockUiRunning();
-                bool unprotectedMode = !cfg.GuardEnabled || !appRunning;
+                bool appConfirmedMissing = _appMissingDebouncer.Record(!appRunning);
+                bool unprotectedMode = !cfg.GuardEnabled || appConfirmedMissing;
 
                 if (restoreRequested || !cfg.GuardEnabled)
                 {
@@ -653,10 +655,39 @@ public sealed class GuardWorker : BackgroundService
         return ("WLAN", "WLAN");
     }
 
+    private static bool? HasRunningProcess(string processName)
+    {
+        Process[]? procs = null;
+        try
+        {
+            procs = Process.GetProcessesByName(processName);
+            return procs.Length > 0;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (procs is not null)
+            {
+                foreach (var p in procs)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
     private static bool IsNetLockUiRunning()
     {
-        return Process.GetProcessesByName("NetLock").Length > 0
-            || Process.GetProcessesByName("NetLockWin.App").Length > 0;
+        bool? primary = HasRunningProcess("NetLock");
+        if (primary == true) return true;
+        bool? legacy = HasRunningProcess("NetLockWin.App");
+        if (legacy == true) return true;
+        // Conservatively treat indeterminate query errors as running so transient OS hiccups never cause false lockdown.
+        if (primary is null || legacy is null) return true;
+        return false;
     }
 }
 

@@ -438,3 +438,31 @@ public static class GuardStateMachine
         }
     }
 }
+
+public sealed class ConsecutiveConditionDebouncer
+{
+    public int RequiredConsecutiveHits { get; }
+    public int ConsecutiveHits { get; private set; }
+
+    public ConsecutiveConditionDebouncer(int requiredConsecutiveHits = 3)
+    {
+        RequiredConsecutiveHits = Math.Max(1, requiredConsecutiveHits);
+    }
+
+    public bool Record(bool conditionMet)
+    {
+        if (conditionMet)
+        {
+            ConsecutiveHits++;
+            return ConsecutiveHits >= RequiredConsecutiveHits;
+        }
+
+        ConsecutiveHits = 0;
+        return false;
+    }
+
+    public void Reset()
+    {
+        ConsecutiveHits = 0;
+    }
+}

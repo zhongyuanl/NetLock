@@ -1,10 +1,12 @@
 // [Decision: D-NET-01 | Pitfall: P-MAC-01]
 // [Decision: D-NET-01 | Pitfall: P-NET-01]
 // [Decision: D-NET-01 | Pitfall: P-NET-02]
+// [Decision: D-NET-01 | Pitfall: P-NET-06]
 
 import AppKit
 import CoreLocation
 import CoreWLAN
+import Darwin
 import Foundation
 
 public final class LocationPermissionHelper: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
@@ -465,9 +467,45 @@ public enum NetworkInspector {
         return res.exitCode == 0 && !res.stdout.isEmpty ? res.stdout : "unknown"
     }
 
-    /// Fast check usable by root daemon to determine whether the NetLock GUI app is currently running.
+    public static func isExecutablePathMatchingNetLockApp(_ path: String) -> Bool {
+        path.hasSuffix("/NetLock.app/Contents/MacOS/NetLockApp") || path.hasSuffix("/NetLockApp")
+    }
+
+    public static func findRunningProcessPids(matchingPath predicate: (String) -> Bool) -> [pid_t] {
+        let nbytes = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard nbytes > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(nbytes) / MemoryLayout<pid_t>.size + 64)
+        let actualBytes = proc_listpids(
+            UInt32(PROC_ALL_PIDS),
+            0,
+            &pids,
+            Int32(pids.count * MemoryLayout<pid_t>.size)
+        )
+        guard actualBytes > 0 else { return [] }
+        let count = Int(actualBytes) / MemoryLayout<pid_t>.size
+        var matched: [pid_t] = []
+        var buf = [CChar](repeating: 0, count: 4096)
+        for i in 0..<count {
+            let pid = pids[i]
+            guard pid > 0 else { continue }
+            let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+            if len > 0 {
+                let path = String(decoding: buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
+                if predicate(path) {
+                    matched.append(pid)
+                }
+            }
+        }
+        return matched
+    }
+
+    /// Fast check usable by root daemon and watchdog to determine whether the NetLock GUI app is currently running.
+    /// Queries kernel process table via libproc first (zero fork, immune to LaunchServices races), with pgrep fallback.
     public static func isNetLockAppRunning() -> Bool {
-        let res = CommandRunner.run("/usr/bin/pgrep", arguments: ["-x", "NetLockApp"], timeout: 1.0)
+        if !findRunningProcessPids(matchingPath: isExecutablePathMatchingNetLockApp).isEmpty {
+            return true
+        }
+        let res = CommandRunner.run("/usr/bin/pgrep", arguments: ["-x", "NetLockApp"], timeout: 1.5)
         return res.exitCode == 0 && !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

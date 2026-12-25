@@ -69,7 +69,7 @@
 请前往 [**GitHub Releases**](https://github.com/zhongyuanl/NetLock/releases) 下载对应系统的安装包：
 
 ### macOS（macOS 14.0+，支持 Apple Silicon 与 Intel）
-1. 下载 `NetLock-v0.3.21.dmg`，打开并将 **NetLock** 拖入 `Applications（应用程序）` 文件夹。
+1. 下载 `NetLock-v0.3.22.dmg`，打开并将 **NetLock** 拖入 `Applications（应用程序）` 文件夹。
 2. 因开源版本暂未购买 Apple 开发者公证，首次打开前请在终端执行一次解除隔离属性命令：
    ```bash
    xattr -cr /Applications/NetLock.app
@@ -77,7 +77,7 @@
 3. 打开 **NetLock**，将信任的 Wi-Fi 设为 **「允许」**，按提示完成一次后台守护授权即可生效。
 
 ### Windows（Windows 10 / 11，提供 x64 与 ARM64 版本）
-1. 普通 Intel / AMD 电脑下载 `NetLock-Setup-v0.3.21-x64.exe`；ARM 架构电脑（如骁龙本 / Parallels ARM 虚拟机）下载 `NetLock-Setup-v0.3.21-arm64.exe`。
+1. 普通 Intel / AMD 电脑下载 `NetLock-Setup-v0.3.22-x64.exe`；ARM 架构电脑（如骁龙本 / Parallels ARM 虚拟机）下载 `NetLock-Setup-v0.3.22-arm64.exe`。
 2. 双击运行单文件安装包（已内置运行环境，无需额外安装 .NET），通过 UAC 管理员授权自动安装后台服务（`NetLockService`）。
 3. 打开 **NetLock**，将信任的 Wi-Fi 设为 **「允许」**，开启保护开关即可。
 
@@ -118,7 +118,7 @@ bash scripts/build_dmg.sh
 dotnet test NetLockWin\tests\NetLockWin.Core.Tests\NetLockWin.Core.Tests.csproj -c Release
 
 # 编译打包 x64 与 ARM64 单文件安装包
-powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.21
+powershell -ExecutionPolicy Bypass -File NetLockWin\scripts\build-win.ps1 -Version 0.3.22
 ```
 
 ---
